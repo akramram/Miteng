@@ -69,6 +69,11 @@ chrome.action.onClicked.addListener(async (tab) => {
   await chrome.storage.session.set({ tabId: tab.id });
   await showState(tab.id, 'waiting');
   await chrome.runtime.sendMessage({ target: 'offscreen', type: 'start', streamId, title: tab.title ?? '', url: tab.url ?? '' });
+  try {
+    await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['sink-watch.js'] });
+  } catch {
+    // Pages the extension may not script (browser pages) keep the default speaker.
+  }
 });
 
 chrome.runtime.onMessage.addListener((message) => {
@@ -82,4 +87,23 @@ chrome.runtime.onMessage.addListener((message) => {
       await showState(tabId, message.state);
     }
   })();
+});
+
+// The captured page's chosen speaker goes to the offscreen replay. Device names
+// need microphone access once, which only a visible extension page can ask for.
+chrome.runtime.onMessage.addListener((message, sender) => {
+  if (message.target !== 'background') return;
+  if (message.type === 'sink') {
+    (async () => {
+      if (sender.tab?.id !== (await capturedTabId())) return;
+      await chrome.runtime.sendMessage({ target: 'offscreen', type: 'sink', label: message.label });
+    })();
+  } else if (message.type === 'needs-device-names') {
+    (async () => {
+      const { askedForDeviceNames } = await chrome.storage.session.get('askedForDeviceNames');
+      if (askedForDeviceNames) return;
+      await chrome.storage.session.set({ askedForDeviceNames: true });
+      await chrome.tabs.create({ url: 'permission.html' });
+    })();
+  }
 });

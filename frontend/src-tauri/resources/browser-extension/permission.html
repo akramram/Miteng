@@ -1,0 +1,12 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Miteng tab audio</title>
+<body style="font: 15px/1.5 system-ui, sans-serif; max-width: 34rem; margin: 3rem auto; padding: 0 1rem">
+  <h1 style="font-size: 1.3rem">Play the call on the speaker you chose</h1>
+  <p>While Miteng records a tab, the browser mutes that tab and the extension plays it again. To play it on the same
+    speaker the call uses instead of the system default, the extension needs to see your audio device names, which
+    the browser only shows after microphone access is allowed.</p>
+  <p>The extension does not record or send your microphone. Miteng records your microphone itself.</p>
+  <p><button id="allow" style="font: inherit; padding: .4rem 1rem">Allow</button> <span id="result"></span></p>
+  <script src="permission.js"></script>
+</body>

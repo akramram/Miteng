@@ -11,6 +11,29 @@ const SAMPLE_RATE = 48000;
 const MAX_BUFFERED_BYTES = 1 << 20;
 
 let capture = null;
+// Label of the speaker the captured page plays on; null means the system default.
+let sinkLabel = null;
+
+async function applySink() {
+  const current = capture;
+  if (!current) return;
+  let sinkId = '';
+  if (sinkLabel) {
+    const outputs = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'audiooutput');
+    if (outputs.every((d) => !d.label)) {
+      chrome.runtime.sendMessage({ target: 'background', type: 'needs-device-names' });
+      return;
+    }
+    sinkId = outputs.find((d) => d.label === sinkLabel && d.deviceId !== 'default')?.deviceId ?? '';
+  }
+  if (capture === current && current.context.sinkId !== sinkId) {
+    try {
+      await current.context.setSinkId(sinkId);
+    } catch (error) {
+      report('error', `Could not play the tab on "${sinkLabel}": ${error.message}`);
+    }
+  }
+}
 
 function report(state, message) {
   chrome.runtime.sendMessage({ target: 'background', type: 'status', state, message });
@@ -59,6 +82,7 @@ function connect(current) {
 
 async function start({ streamId, title, url }) {
   stop(null);
+  sinkLabel = null;
   let media;
   try {
     media = await navigator.mediaDevices.getUserMedia({
@@ -95,10 +119,20 @@ async function start({ streamId, title, url }) {
     if (capture === current) stop('stopped');
   });
   connect(current);
+  applySink();
 }
 
 chrome.runtime.onMessage.addListener((message) => {
   if (message.target !== 'offscreen') return;
+  if (message.type === 'sink') {
+    sinkLabel = message.label;
+    applySink();
+    return;
+  }
+  if (message.type === 'device-names-allowed') {
+    applySink();
+    return;
+  }
   if (message.type === 'start') start(message);
   else if (message.type === 'stop') stop(null);
 });
