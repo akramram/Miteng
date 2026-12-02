@@ -43,6 +43,10 @@
       last = undefined;
       check();
     },
+    stop() {
+      clearInterval(timer);
+      delete window.__mitengSinkWatch;
+    },
   };
   check();
   timer = setInterval(check, 1000);

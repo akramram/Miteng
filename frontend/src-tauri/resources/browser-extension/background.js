@@ -41,10 +41,21 @@ async function ensureOffscreen() {
   });
 }
 
+// Ends the speaker watcher in a tab that is no longer captured.
+async function stopSinkWatch(tabId) {
+  if (tabId == null) return;
+  try {
+    await chrome.scripting.executeScript({ target: { tabId }, func: () => window.__mitengSinkWatch?.stop() });
+  } catch {
+    // The tab is gone or was never scripted.
+  }
+}
+
 async function stopCapture() {
   const tabId = await capturedTabId();
   await chrome.storage.session.remove('tabId');
   await showState(tabId, null);
+  await stopSinkWatch(tabId);
   if (await chrome.offscreen.hasDocument()) {
     await chrome.runtime.sendMessage({ target: 'offscreen', type: 'stop' });
   }
@@ -82,6 +93,7 @@ chrome.runtime.onMessage.addListener((message) => {
     const tabId = await capturedTabId();
     if (message.state === 'stopped' || message.state === 'error') {
       await chrome.storage.session.remove('tabId');
+      await stopSinkWatch(tabId);
       await showState(tabId, message.state === 'error' ? 'error' : null, message.message);
     } else {
       await showState(tabId, message.state);
