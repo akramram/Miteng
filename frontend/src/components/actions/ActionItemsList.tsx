@@ -6,7 +6,7 @@
  * and home views the same rows show which meeting each item came from; the
  * meeting stays the source of truth.
  */
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { CalendarDays, Check, Play, Plus, Trash2, UserRound } from 'lucide-react';
 import { toast } from 'sonner';
@@ -17,12 +17,16 @@ import { Combobox } from '@/components/ui/combobox';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Input } from '@/components/ui/input';
 import { Hint } from '@/components/ui/tooltip';
+import { Button } from '@/components/ui/button';
+import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
 import { useUserName } from '@/hooks/useUserName';
 import {
   announceChange,
   createActionItem,
   deleteActionItem,
+  deleteActionItems,
+  setActionItemsDone,
   updateActionItem,
   type ActionItem,
 } from '@/lib/workspace-api';
@@ -46,6 +50,8 @@ export interface ActionItemsListProps {
   emptyText?: string;
   /** Hide the "add" row (read-mostly views). */
   allowAdd?: boolean;
+  /** Select several items (or all) to check off or delete together. */
+  bulk?: boolean;
   className?: string;
 }
 
@@ -57,10 +63,49 @@ export function ActionItemsList({
   showOwner = true,
   emptyText = 'No action items.',
   allowAdd = !!meetingId,
+  bulk = false,
   className,
 }: ActionItemsListProps) {
   const [adding, setAdding] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  // Items that left the list (deleted, reloaded) drop out of the selection.
+  const selected = useMemo(() => items.filter((item) => selectedIds.has(item.id)), [items, selectedIds]);
 
+  const toggle = (id: string, on: boolean) =>
+    setSelectedIds((current) => {
+      const next = new Set(current);
+      if (on) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+
+  const markSelectedDone = async () => {
+    const ids = new Set(selected.filter((item) => !item.done).map((item) => item.id));
+    setSelectedIds(new Set());
+    if (ids.size === 0) return;
+    onItemsChange(items.map((item) => (ids.has(item.id) ? { ...item, done: true } : item)));
+    try {
+      await setActionItemsDone([...ids], true);
+      announceChange('actions', { source: 'list' });
+    } catch (reason) {
+      onItemsChange(items);
+      error('Could not mark the action items as done')(reason);
+    }
+  };
+
+  const deleteSelected = async () => {
+    const ids = new Set(selected.map((item) => item.id));
+    setSelectedIds(new Set());
+    onItemsChange(items.filter((item) => !ids.has(item.id)));
+    try {
+      await deleteActionItems([...ids]);
+      announceChange('actions', { source: 'list' });
+    } catch (reason) {
+      onItemsChange(items);
+      error('Could not delete the action items')(reason);
+    }
+  };
   const replace = (next: ActionItem) => onItemsChange(items.map((item) => (item.id === next.id ? next : item)));
 
   const save = async (item: ActionItem, patch: Partial<ActionItem>) => {
@@ -100,6 +145,28 @@ export function ActionItemsList({
 
   return (
     <div className={cn('space-y-0.5', className)}>
+      {bulk && items.length > 0 && (
+        <div className="flex h-9 items-center gap-2.5 px-2">
+          <Checkbox
+            checked={selected.length === 0 ? false : selected.length === items.length ? true : 'indeterminate'}
+            onCheckedChange={(checked) => setSelectedIds(new Set(checked === true ? items.map((item) => item.id) : []))}
+            aria-label="Select all action items"
+          />
+          <span className="flex-1 text-xs text-af-text-3">{selected.length ? `${selected.length} selected` : 'Select all'}</span>
+          {selected.length > 0 && (
+            <>
+              <Button size="xs" variant="ghost" onClick={markSelectedDone} disabled={selected.every((item) => item.done)}>
+                <Check />
+                Mark as done
+              </Button>
+              <Button size="xs" variant="ghost" className="text-af-danger hover:text-af-danger" onClick={() => setConfirmDelete(true)}>
+                <Trash2 />
+                Delete
+              </Button>
+            </>
+          )}
+        </div>
+      )}
       {items.length === 0 && !adding && <p className="py-2 text-[13px] text-af-text-3">{emptyText}</p>}
       {items.map((item) => (
         <ActionItemRow
@@ -108,6 +175,8 @@ export function ActionItemsList({
           inMeeting={!!meetingId}
           showOwner={showOwner}
           onSeek={onSeek}
+          selected={bulk ? selectedIds.has(item.id) : undefined}
+          onSelect={(on) => toggle(item.id, on)}
           onSave={(patch) => save(item, patch)}
           onDelete={() => remove(item)}
         />
@@ -129,6 +198,17 @@ export function ActionItemsList({
           Add an action item
         </button>
       ))}
+      {bulk && (
+        <ConfirmDialog
+          open={confirmDelete}
+          onOpenChange={setConfirmDelete}
+          variant="danger"
+          title={`Delete ${selected.length} action item${selected.length === 1 ? '' : 's'}?`}
+          description="They are removed from their meetings too. This can't be undone."
+          confirmLabel="Delete"
+          onConfirm={deleteSelected}
+        />
+      )}
     </div>
   );
 }
@@ -166,6 +246,8 @@ function ActionItemRow({
   inMeeting,
   showOwner,
   onSeek,
+  selected,
+  onSelect,
   onSave,
   onDelete,
 }: {
@@ -173,6 +255,9 @@ function ActionItemRow({
   inMeeting: boolean;
   showOwner: boolean;
   onSeek?: (seconds: number) => void;
+  /** Defined in bulk mode: whether the item is in the selection. */
+  selected?: boolean;
+  onSelect: (on: boolean) => void;
   onSave: (patch: Partial<ActionItem>) => void;
   onDelete: () => void;
 }) {
@@ -202,6 +287,14 @@ function ActionItemRow({
 
   return (
     <div className={cn('group/item flex items-start gap-2.5 rounded-lg px-2 py-2 transition-colors hover:bg-af-hover/60', item.done && 'opacity-70')}>
+      {selected !== undefined && (
+        <Checkbox
+          checked={selected}
+          onCheckedChange={(checked) => onSelect(checked === true)}
+          aria-label="Select action item"
+          className="mt-[3px]"
+        />
+      )}
       <Checkbox
         round
         checked={item.done}

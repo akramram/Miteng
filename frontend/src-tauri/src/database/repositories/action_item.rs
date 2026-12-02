@@ -65,6 +65,9 @@ pub struct ActionItemFilter {
     pub person_id: Option<String>,
     #[serde(default)]
     pub group_id: Option<String>,
+    /// Only items from meetings filed in no group.
+    #[serde(default)]
+    pub ungrouped: bool,
     #[serde(default)]
     pub open_only: bool,
     #[serde(default)]
@@ -172,6 +175,9 @@ impl ActionItemsRepository {
         }
         if filter.group_id.is_some() {
             clauses.push("m.group_id = ?");
+        }
+        if filter.ungrouped {
+            clauses.push("m.group_id IS NULL");
         }
         if filter.open_only {
             clauses.push("a.done = 0");
@@ -325,6 +331,35 @@ impl ActionItemsRepository {
         Ok(())
     }
 
+    /// Checks off (or reopens) many items at once; returns how many changed.
+    pub async fn set_done_many(pool: &SqlitePool, ids: &[String], done: bool) -> Result<u64, sqlx::Error> {
+        let ids = serde_json::to_string(ids).map_err(|e| sqlx::Error::Protocol(e.to_string()))?;
+        let result = sqlx::query(
+            "UPDATE action_items SET done = ?, \
+             done_at = CASE WHEN ? THEN COALESCE(done_at, datetime('now')) ELSE NULL END, \
+             edited = CASE WHEN ? THEN 1 ELSE edited END, updated_at = datetime('now') \
+             WHERE done <> ? AND id IN (SELECT value FROM json_each(?))",
+        )
+        .bind(done)
+        .bind(done)
+        .bind(done)
+        .bind(done)
+        .bind(ids)
+        .execute(pool)
+        .await?;
+        Ok(result.rows_affected())
+    }
+
+    /// Deletes many items at once; returns how many were deleted.
+    pub async fn delete_many(pool: &SqlitePool, ids: &[String]) -> Result<u64, sqlx::Error> {
+        let ids = serde_json::to_string(ids).map_err(|e| sqlx::Error::Protocol(e.to_string()))?;
+        let result = sqlx::query("DELETE FROM action_items WHERE id IN (SELECT value FROM json_each(?))")
+            .bind(ids)
+            .execute(pool)
+            .await?;
+        Ok(result.rows_affected())
+    }
+
     /// Replaces the meeting's untouched AI items with a fresh extraction.
     /// Items the user created, edited, or checked off are kept, and a draft
     /// that repeats one of them is skipped.
@@ -436,6 +471,7 @@ pub async fn api_list_action_items(
     meeting_id: Option<String>,
     person_id: Option<String>,
     group_id: Option<String>,
+    ungrouped: Option<bool>,
     open_only: Option<bool>,
     limit: Option<i64>,
 ) -> Result<Vec<ActionItemView>, String> {
@@ -445,6 +481,7 @@ pub async fn api_list_action_items(
             meeting_id,
             person_id,
             group_id,
+            ungrouped: ungrouped.unwrap_or(false),
             open_only: open_only.unwrap_or(false),
             limit,
         },
@@ -513,6 +550,27 @@ pub async fn api_delete_action_item(
     ActionItemsRepository::delete(state.db_manager.pool(), &id)
         .await
         .map_err(|error| action_error("delete action item", error))
+}
+
+#[tauri::command]
+pub async fn api_set_action_items_done(
+    state: tauri::State<'_, crate::state::AppState>,
+    ids: Vec<String>,
+    done: bool,
+) -> Result<u64, String> {
+    ActionItemsRepository::set_done_many(state.db_manager.pool(), &ids, done)
+        .await
+        .map_err(|error| action_error("update action items", error))
+}
+
+#[tauri::command]
+pub async fn api_delete_action_items(
+    state: tauri::State<'_, crate::state::AppState>,
+    ids: Vec<String>,
+) -> Result<u64, String> {
+    ActionItemsRepository::delete_many(state.db_manager.pool(), &ids)
+        .await
+        .map_err(|error| action_error("delete action items", error))
 }
 
 #[tauri::command]
@@ -602,6 +660,49 @@ mod tests {
         let texts: Vec<&str> = second.iter().map(|item| item.text.as_str()).collect();
         assert_eq!(texts, vec!["Send terms", "Draft rollout doc"]);
         assert!(second[0].done);
+    }
 
+    #[tokio::test]
+    async fn bulk_done_and_delete_touch_only_the_chosen_items() {
+        let pool = test_pool().await;
+        let items = ActionItemsRepository::sync_ai(
+            &pool,
+            "m1",
+            vec![draft("One", None), draft("Two", None), draft("Three", None)],
+            "v1",
+        )
+        .await
+        .unwrap();
+        let chosen = vec![items[0].id.clone(), items[1].id.clone()];
+
+        assert_eq!(ActionItemsRepository::set_done_many(&pool, &chosen, true).await.unwrap(), 2);
+        // Done items count as touched, so a new summary keeps them.
+        let kept = ActionItemsRepository::sync_ai(&pool, "m1", vec![], "v2").await.unwrap();
+        let texts: Vec<&str> = kept.iter().map(|item| item.text.as_str()).collect();
+        assert_eq!(texts, vec!["One", "Two"]);
+        assert!(kept.iter().all(|item| item.done && item.done_at.is_some()));
+
+        assert_eq!(ActionItemsRepository::delete_many(&pool, &chosen[..1]).await.unwrap(), 1);
+        let left = ActionItemsRepository::list(&pool, &ActionItemFilter { meeting_id: Some("m1".into()), ..Default::default() })
+            .await
+            .unwrap();
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].text, "Two");
+    }
+
+    #[tokio::test]
+    async fn the_ungrouped_filter_skips_items_from_grouped_meetings() {
+        let pool = test_pool().await;
+        sqlx::query("INSERT INTO meetings (id, title, created_at, group_id) VALUES ('m2', 'Standup', '2026-09-02', 'g1')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        ActionItemsRepository::create(&pool, "m1", draft("Loose end", None), None).await.unwrap();
+        ActionItemsRepository::create(&pool, "m2", draft("Team task", None), None).await.unwrap();
+        let loose = ActionItemsRepository::list(&pool, &ActionItemFilter { ungrouped: true, ..Default::default() })
+            .await
+            .unwrap();
+        let texts: Vec<&str> = loose.iter().map(|item| item.text.as_str()).collect();
+        assert_eq!(texts, vec!["Loose end"]);
     }
 }

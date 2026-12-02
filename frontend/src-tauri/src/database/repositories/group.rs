@@ -378,7 +378,57 @@ impl GroupsRepository {
         query: Option<&str>,
     ) -> Result<GroupDetail, sqlx::Error> {
         let group = Self::get(pool, group_id).await?;
+        let (mut meetings, attendance) = Self::meetings_with_people(pool, Some(group_id)).await?;
 
+        let meeting_total = meetings.len() as i64;
+        let mut members: Vec<GroupMember> = attendance
+            .into_iter()
+            .map(|(person_id, (display_name, meeting_count))| GroupMember {
+                person_id,
+                display_name,
+                meeting_count,
+            })
+            .collect();
+        members.sort_by(|a, b| {
+            b.meeting_count
+                .cmp(&a.meeting_count)
+                .then_with(|| a.display_name.cmp(&b.display_name))
+        });
+        let (rare, frequent): (Vec<GroupMember>, Vec<GroupMember>) =
+            members.into_iter().partition(|member| {
+                if meeting_total <= 3 {
+                    member.meeting_count * 2 < meeting_total.max(1)
+                } else {
+                    member.meeting_count <= 2
+                }
+            });
+
+        Self::keep_matching(pool, Some(group_id), &mut meetings, query).await?;
+
+        Ok(GroupDetail {
+            group,
+            frequent,
+            rare,
+            meetings,
+        })
+    }
+
+    /// Meetings filed in no group, newest first, narrowed by `query` like a group's list.
+    pub async fn ungrouped_meetings(
+        pool: &SqlitePool,
+        query: Option<&str>,
+    ) -> Result<Vec<GroupMeetingRow>, sqlx::Error> {
+        let (mut meetings, _) = Self::meetings_with_people(pool, None).await?;
+        Self::keep_matching(pool, None, &mut meetings, query).await?;
+        Ok(meetings)
+    }
+
+    /// Meetings in `group_id` (`None`: in no group) with who was present, and
+    /// how many of them each person attended.
+    async fn meetings_with_people(
+        pool: &SqlitePool,
+        group_id: Option<&str>,
+    ) -> Result<(Vec<GroupMeetingRow>, HashMap<String, (String, i64)>), sqlx::Error> {
         let rows = sqlx::query_as::<_, (String, String, String, Option<f64>, Option<String>, Option<String>)>(
             "SELECT m.id, m.title, m.created_at, \
                     (SELECT MAX(COALESCE(t.audio_end_time, t.audio_start_time + COALESCE(t.duration, 0))) \
@@ -387,8 +437,8 @@ impl GroupsRepository {
              FROM meetings m \
              LEFT JOIN person_speakers ps ON ps.meeting_id = m.id \
              LEFT JOIN people p ON p.id = ps.person_id \
-             WHERE m.group_id = ? \
-             ORDER BY m.created_at DESC, p.display_name",
+             WHERE m.group_id IS ? \
+             ORDER BY m.created_at DESC, m.id, p.display_name",
         )
         .bind(group_id)
         .fetch_all(pool)
@@ -415,61 +465,42 @@ impl GroupsRepository {
                 }
             }
         }
+        Ok((meetings, attendance))
+    }
 
-        let meeting_total = meetings.len() as i64;
-        let mut members: Vec<GroupMember> = attendance
-            .into_iter()
-            .map(|(person_id, (display_name, meeting_count))| GroupMember {
-                person_id,
-                display_name,
-                meeting_count,
-            })
-            .collect();
-        members.sort_by(|a, b| {
-            b.meeting_count
-                .cmp(&a.meeting_count)
-                .then_with(|| a.display_name.cmp(&b.display_name))
-        });
-        let (rare, frequent): (Vec<GroupMember>, Vec<GroupMember>) =
-            members.into_iter().partition(|member| {
-                if meeting_total <= 3 {
-                    member.meeting_count * 2 < meeting_total.max(1)
-                } else {
-                    member.meeting_count <= 2
-                }
-            });
-
+    /// Keeps meetings whose title, people or transcript contain `query`.
+    async fn keep_matching(
+        pool: &SqlitePool,
+        group_id: Option<&str>,
+        meetings: &mut Vec<GroupMeetingRow>,
+        query: Option<&str>,
+    ) -> Result<(), sqlx::Error> {
         let needle = query.unwrap_or("").trim().to_lowercase();
-        if !needle.is_empty() {
-            let like = format!(
-                "%{}%",
-                needle.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_")
-            );
-            let transcript_hits: Vec<String> = sqlx::query_scalar(
-                "SELECT DISTINCT t.meeting_id FROM transcripts t \
-                 JOIN meetings m ON m.id = t.meeting_id \
-                 WHERE m.group_id = ? AND lower(t.transcript) LIKE ? ESCAPE '\\'",
-            )
-            .bind(group_id)
-            .bind(&like)
-            .fetch_all(pool)
-            .await?;
-            meetings.retain(|meeting| {
-                meeting.title.to_lowercase().contains(&needle)
-                    || meeting
-                        .present
-                        .iter()
-                        .any(|name| name.to_lowercase().contains(&needle))
-                    || transcript_hits.iter().any(|id| id == &meeting.meeting_id)
-            });
+        if needle.is_empty() {
+            return Ok(());
         }
-
-        Ok(GroupDetail {
-            group,
-            frequent,
-            rare,
-            meetings,
-        })
+        let like = format!(
+            "%{}%",
+            needle.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_")
+        );
+        let transcript_hits: Vec<String> = sqlx::query_scalar(
+            "SELECT DISTINCT t.meeting_id FROM transcripts t \
+             JOIN meetings m ON m.id = t.meeting_id \
+             WHERE m.group_id IS ? AND lower(t.transcript) LIKE ? ESCAPE '\\'",
+        )
+        .bind(group_id)
+        .bind(&like)
+        .fetch_all(pool)
+        .await?;
+        meetings.retain(|meeting| {
+            meeting.title.to_lowercase().contains(&needle)
+                || meeting
+                    .present
+                    .iter()
+                    .any(|name| name.to_lowercase().contains(&needle))
+                || transcript_hits.iter().any(|id| id == &meeting.meeting_id)
+        });
+        Ok(())
     }
 }
 
@@ -604,4 +635,14 @@ pub async fn api_get_meeting_group(
     GroupsRepository::meeting_group(state.db_manager.pool(), &meeting_id)
         .await
         .map_err(|error| group_error("load meeting group", error))
+}
+
+#[tauri::command]
+pub async fn api_list_ungrouped_meetings(
+    state: tauri::State<'_, crate::state::AppState>,
+    query: Option<String>,
+) -> Result<Vec<GroupMeetingRow>, String> {
+    GroupsRepository::ungrouped_meetings(state.db_manager.pool(), query.as_deref())
+        .await
+        .map_err(|error| group_error("load meetings without a group", error))
 }

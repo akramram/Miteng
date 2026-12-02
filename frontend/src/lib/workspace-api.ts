@@ -73,6 +73,8 @@ export function kindLabel(kind?: string | null): string | null {
 export const listGroups = () => invoke<GroupSummary[]>('api_list_groups');
 export const getGroup = (groupId: string, query?: string) =>
   invoke<GroupDetail>('api_get_group', { groupId, query: query?.trim() || null });
+export const listUngroupedMeetings = (query?: string) =>
+  invoke<GroupMeetingRow[]>('api_list_ungrouped_meetings', { query: query?.trim() || null });
 export const createGroup = (input: GroupInput) =>
   invoke<GroupSummary>('api_create_group', {
     name: input.name,
@@ -193,6 +195,8 @@ export interface ActionItemFilter {
   meetingId?: string;
   personId?: string;
   groupId?: string;
+  /** Only items from meetings in no group. */
+  ungrouped?: boolean;
   openOnly?: boolean;
   limit?: number;
 }
@@ -202,6 +206,7 @@ export const listActionItems = (filter: ActionItemFilter = {}) =>
     meetingId: filter.meetingId ?? null,
     personId: filter.personId ?? null,
     groupId: filter.groupId ?? null,
+    ungrouped: filter.ungrouped ?? false,
     openOnly: filter.openOnly ?? false,
     limit: filter.limit ?? null,
   });
@@ -225,6 +230,9 @@ export const updateActionItem = (item: Pick<ActionItem, 'id' | 'text' | 'done'> 
     done: item.done,
   });
 export const deleteActionItem = (id: string) => invoke<void>('api_delete_action_item', { id });
+export const setActionItemsDone = (ids: string[], done: boolean) =>
+  invoke<number>('api_set_action_items_done', { ids, done });
+export const deleteActionItems = (ids: string[]) => invoke<number>('api_delete_action_items', { ids });
 export const syncAiActionItems = (meetingId: string, items: ActionItemDraft[], sourceFingerprint: string) =>
   invoke<ActionItem[]>('api_sync_ai_action_items', { meetingId, items, sourceFingerprint });
 export const listUnsyncedActionMeetings = () => invoke<string[]>('api_list_unsynced_action_meetings');

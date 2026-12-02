@@ -38,6 +38,7 @@ import { ActionItemsList } from '@/components/actions/ActionItemsList';
 import { ChatThread } from '@/components/chat/ChatThread';
 import { openGroupEditor } from '@/components/groups/GroupEditor';
 import { AddMeetingsDialog } from '@/components/groups/AddMeetingsDialog';
+import { GroupMeetingList } from '@/components/groups/GroupBits';
 import {
   announceChange,
   deleteGroup,
@@ -51,7 +52,7 @@ import {
   type GroupMember,
 } from '@/lib/workspace-api';
 import { describeSchedule, effectiveSchedule, nextOccurrence } from '@/lib/schedule';
-import { formatDuration, formatRelativeFuture, formatShortDate, formatWhen, parseDate } from '@/lib/dates';
+import { formatRelativeFuture, formatShortDate, formatWhen, parseDate } from '@/lib/dates';
 import { displayTitle } from '@/lib/meeting-titles';
 import { completeSummaryMarkdown, parseSummaryData } from '@/lib/summary-markdown';
 import { launchRecording } from '@/lib/recording-launch';
@@ -279,7 +280,7 @@ export function GroupDetailView({ groupId }: { groupId: string }) {
               ) : openItems.length === 0 ? (
                 <p className="py-2 text-[13px] leading-relaxed text-af-text-3">Nothing open. Action items from this group's meetings carry over here until they're done.</p>
               ) : (
-                <ActionItemsList items={openItems} onItemsChange={setOpenItems} className="-mx-2" />
+                <ActionItemsList items={openItems} onItemsChange={setOpenItems} bulk className="-mx-2" />
               )}
             </Panel>
 
@@ -303,28 +304,7 @@ export function GroupDetailView({ groupId }: { groupId: string }) {
                   {query.trim() ? 'No meetings match.' : 'No meetings yet. Record one, or add meetings you already have.'}
                 </p>
               ) : (
-                <ul className="af-appear -mx-1.5">
-                  {detail.meetings.map((meeting) => {
-                    const date = parseDate(meeting.createdAt);
-                    return (
-                      <li key={meeting.meetingId}>
-                        <Link
-                          href={`/meeting-details?id=${encodeURIComponent(meeting.meetingId)}`}
-                          className="flex items-center gap-3 rounded-xl px-1.5 py-2 transition-colors hover:bg-af-hover/60"
-                        >
-                          <span className="min-w-0 flex-1">
-                            <span className="block truncate text-[13px] font-medium text-af-text">{displayTitle(meeting.title, meeting.createdAt)}</span>
-                            <span className="block truncate text-xs text-af-text-3">
-                              {[date ? formatWhen(date) : null, formatDuration(meeting.durationSeconds) || null, meeting.present.length ? meeting.present.join(', ') : null]
-                                .filter(Boolean)
-                                .join(' · ')}
-                            </span>
-                          </span>
-                        </Link>
-                      </li>
-                    );
-                  })}
-                </ul>
+                <GroupMeetingList meetings={detail.meetings} />
               )}
             </Panel>
           </div>

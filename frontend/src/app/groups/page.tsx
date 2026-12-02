@@ -4,9 +4,12 @@ import { Suspense } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { GroupsList } from '@/components/groups/GroupsList';
 import { GroupDetailView } from '@/components/groups/GroupDetailView';
+import { UngroupedView } from '@/components/groups/UngroupedView';
 
 function GroupsPageInner() {
-  const groupId = useSearchParams().get('id');
+  const params = useSearchParams();
+  const groupId = params.get('id');
+  if (params.get('ungrouped')) return <UngroupedView />;
   return groupId ? <GroupDetailView key={groupId} groupId={groupId} /> : <GroupsList />;
 }
 

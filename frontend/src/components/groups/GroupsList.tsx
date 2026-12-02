@@ -3,7 +3,7 @@
 /** Every group in one list: what it is, how active it is, and when it meets next. */
 import { useMemo } from 'react';
 import { useRouter } from 'next/navigation';
-import { Layers, Mic, MoreHorizontal, Pencil, Plus } from 'lucide-react';
+import { Inbox, Layers, Mic, MoreHorizontal, Pencil, Plus } from 'lucide-react';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
 import { useSidebar } from '@/components/Sidebar/SidebarProvider';
 import { Button } from '@/components/ui/button';
@@ -40,6 +40,16 @@ export function GroupsList() {
     [groups],
   );
 
+  const ungrouped = useMemo(() => {
+    const loose = meetings.filter((meeting) => !meeting.group_id);
+    const last = loose.reduce<string | null>((latest, meeting) => {
+      const at = meeting.created_at ?? null;
+      return at && (!latest || at > latest) ? at : latest;
+    }, null);
+    return { count: loose.length, last: parseDate(last) };
+  }, [meetings]);
+  const noGroupRow = ungrouped.count > 0 && <NoGroupRow count={ungrouped.count} last={ungrouped.last} />;
+
   const create = () => openGroupEditor({ onSaved: (group) => router.push(`/groups?id=${encodeURIComponent(group.id)}`) });
 
   return (
@@ -64,17 +74,20 @@ export function GroupsList() {
               ))}
             </div>
           ) : sorted.length === 0 ? (
-            <EmptyState
-              icon={<Layers />}
-              title="No groups yet"
-              description="Make one for a standup, a customer or a team, then file meetings into it from the meeting page, the sidebar or All meetings."
-              action={
-                <Button onClick={create}>
-                  <Plus />
-                  New group
-                </Button>
-              }
-            />
+            <>
+              <EmptyState
+                icon={<Layers />}
+                title="No groups yet"
+                description="Make one for a standup, a customer or a team, then file meetings into it from the meeting page, the sidebar or All meetings."
+                action={
+                  <Button onClick={create}>
+                    <Plus />
+                    New group
+                  </Button>
+                }
+              />
+              {noGroupRow && <ul className="mt-6 overflow-hidden rounded-xl border border-af-border">{noGroupRow}</ul>}
+            </>
           ) : (
             <>
               <div className="hidden grid-cols-[minmax(0,1fr)_8rem_8rem_2rem] gap-4 px-4 pb-2 text-xs text-af-text-4 sm:grid">
@@ -87,6 +100,7 @@ export function GroupsList() {
                 {sorted.map((group) => (
                   <GroupRow key={group.id} group={group} next={nextMeeting.get(group.id) ?? null} />
                 ))}
+                {noGroupRow}
               </ul>
             </>
           )}
@@ -142,6 +156,32 @@ function GroupRow({ group, next }: { group: GroupSummary; next: Date | null }) {
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
+    </li>
+  );
+}
+
+/** Meetings filed in no group, listed after the groups. */
+function NoGroupRow({ count, last }: { count: number; last: Date | null }) {
+  const router = useRouter();
+  const open = () => router.push('/groups?ungrouped=1');
+  return (
+    <li
+      role="link"
+      tabIndex={0}
+      onClick={open}
+      onKeyDown={(event) => event.key === 'Enter' && open()}
+      className="grid cursor-pointer grid-cols-[minmax(0,1fr)_2rem] items-center gap-4 px-4 py-3 outline-none transition-colors hover:bg-af-hover/60 focus-visible:bg-af-hover/60 sm:grid-cols-[minmax(0,1fr)_8rem_8rem_2rem]"
+    >
+      <div className="flex min-w-0 items-center gap-2">
+        <Inbox className="h-4 w-4 shrink-0 text-af-text-3" />
+        <div className="min-w-0">
+          <p className="truncate text-sm font-medium text-af-text">No group</p>
+          <p className="truncate text-xs text-af-text-3">{`${count} meeting${count === 1 ? '' : 's'} not filed in a group`}</p>
+        </div>
+      </div>
+      <span className="hidden text-xs text-af-text-3 sm:block">{last ? formatRelativePast(last) : '—'}</span>
+      <span className="hidden text-xs text-af-text-3 sm:block">—</span>
+      <span />
     </li>
   );
 }
