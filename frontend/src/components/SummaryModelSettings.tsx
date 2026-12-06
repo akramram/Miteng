@@ -5,6 +5,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { toast } from 'sonner';
 import { ModelConfig, ModelSettingsModal } from '@/components/ModelSettingsModal';
 import { SummaryLanguageSettings } from '@/components/SummaryLanguageSettings';
+import { SummaryTemplateSettings } from '@/components/SummaryTemplateSettings';
 import { CustomServers } from '@/components/settings/CustomServers';
 import { AssistantModelSettings } from '@/components/settings/AssistantModelSettings';
 import { Switch } from './ui/switch';
@@ -113,6 +114,8 @@ export function SummaryModelSettings({ refetchTrigger }: SummaryModelSettingsPro
           <Switch checked={isAutoSummary} onCheckedChange={toggleIsAutoSummary} className="shrink-0" />
         </div>
       </div>
+
+      <SummaryTemplateSettings />
 
       <SummaryLanguageSettings />
 
