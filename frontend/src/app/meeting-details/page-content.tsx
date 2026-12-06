@@ -6,6 +6,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import { motion } from 'framer-motion';
+import { ChevronDown } from 'lucide-react';
 import { invoke } from '@tauri-apps/api/core';
 import { toast } from 'sonner';
 import type { Summary, Transcript, TranscriptSegmentData } from '@/types';
@@ -55,6 +56,8 @@ import { displaySpeaker, speakerColorIndexMap, speakerKey } from '@/utils/speake
 // persisted in sessionStorage below; failed preflight attempts remain retryable.
 const autoSummaryInFlight = new Map<string, Promise<boolean>>();
 const NOTES_WIDTH_KEY = 'af-meeting-notes-width';
+// Small windows stack transcript over notes; the transcript can fold away to give the summary room.
+const TRANSCRIPT_COLLAPSED_KEY = 'af-meeting-transcript-collapsed';
 const TRANSCRIPT_MIN = 340;
 const DOCUMENT_MIN = 380;
 
@@ -110,6 +113,14 @@ export default function PageContent({
   const [postCallDoneFor, setPostCallDoneFor] = useState<string | null>(null);
   const [documentWidth, setDocumentWidth] = useState(520);
   const [stacked, setStacked] = useState(false);
+  const [transcriptCollapsed, setTranscriptCollapsed] = useState(() => {
+    try {
+      return localStorage.getItem(TRANSCRIPT_COLLAPSED_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
+  const foldTranscript = stacked && transcriptCollapsed;
   const [draggingSplit, setDraggingSplit] = useState(false);
   const frameRef = useRef<HTMLDivElement>(null);
   const [title, setTitle] = useState<string>(displayTitle(meeting.title, meeting.created_at));
@@ -523,8 +534,24 @@ export default function PageContent({
         ref={frameRef}
         className={cn('flex min-h-0 min-w-0 flex-1 overflow-hidden', stacked ? 'flex-col' : 'flex-row', draggingSplit && 'select-none')}
       >
-        <section className="flex min-h-0 min-w-0 flex-1 flex-col" aria-label="Transcript">
-          <div className="min-h-0 flex-1">
+        <section className={cn('flex min-h-0 min-w-0 flex-col', foldTranscript ? 'shrink-0' : 'flex-1')} aria-label="Transcript">
+          {stacked && (
+            <button
+              type="button"
+              aria-expanded={!transcriptCollapsed}
+              onClick={() => {
+                const next = !transcriptCollapsed;
+                setTranscriptCollapsed(next);
+                localStorage.setItem(TRANSCRIPT_COLLAPSED_KEY, next ? '1' : '0');
+              }}
+              className="flex h-8 shrink-0 items-center gap-1.5 border-b border-af-border px-4 text-xs font-medium text-af-text-3 transition-colors hover:bg-af-hover hover:text-af-text"
+            >
+              <ChevronDown className={cn('h-3.5 w-3.5 transition-transform', transcriptCollapsed && '-rotate-90')} />
+              Transcript
+              {transcriptCollapsed && <span className="font-normal text-af-text-4">· hidden to give the summary more room</span>}
+            </button>
+          )}
+          <div className={cn('min-h-0 flex-1', foldTranscript && 'hidden')}>
             <VirtualizedTranscriptView
               segments={transcriptSegments}
               disableAutoScroll
