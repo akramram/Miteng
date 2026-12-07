@@ -92,18 +92,29 @@ export function RecordingStateProvider({ children }: { children: React.ReactNode
     try {
       const backendState = await recordingService.getRecordingState();
 
-      setState(prev => ({
-        ...prev,
-        isRecording: backendState.is_recording,
-        isPaused: backendState.is_paused,
-        isMicrophoneMuted: backendState.is_microphone_muted,
-        isSystemAudioMuted: backendState.is_system_audio_muted,
-        isActive: backendState.is_active,
-        recordingDuration: backendState.recording_duration,
-        activeDuration: backendState.active_duration,
-      }));
-
-      console.log('[RecordingStateContext] Synced with backend:', backendState);
+      // The clock shows whole seconds, so an unchanged second keeps the old
+      // state object and spares every useRecordingState() consumer a render.
+      const second = (value: number | null | undefined) => (value == null ? null : Math.floor(value));
+      setState(prev =>
+        prev.isRecording === backendState.is_recording &&
+        prev.isPaused === backendState.is_paused &&
+        prev.isMicrophoneMuted === backendState.is_microphone_muted &&
+        prev.isSystemAudioMuted === backendState.is_system_audio_muted &&
+        prev.isActive === backendState.is_active &&
+        second(prev.recordingDuration) === second(backendState.recording_duration) &&
+        second(prev.activeDuration) === second(backendState.active_duration)
+          ? prev
+          : {
+              ...prev,
+              isRecording: backendState.is_recording,
+              isPaused: backendState.is_paused,
+              isMicrophoneMuted: backendState.is_microphone_muted,
+              isSystemAudioMuted: backendState.is_system_audio_muted,
+              isActive: backendState.is_active,
+              recordingDuration: backendState.recording_duration,
+              activeDuration: backendState.active_duration,
+            },
+      );
     } catch (error) {
       console.error('[RecordingStateContext] Failed to sync with backend:', error);
       // Don't update state on error - keep current state
@@ -118,7 +129,6 @@ export function RecordingStateProvider({ children }: { children: React.ReactNode
       clearInterval(pollingIntervalRef.current);
     }
 
-    console.log('[RecordingStateContext] Starting state polling (500ms interval)');
     pollingIntervalRef.current = setInterval(syncWithBackend, 500);
   };
 

@@ -434,7 +434,8 @@ export const RecordingControls: React.FC<RecordingControlsProps> = ({
   return (
     <div
       className={cn(
-        'pointer-events-auto flex items-center rounded-[26px] border border-af-border-strong bg-af-elevated/95 px-4 py-3 text-af-text shadow-2xl backdrop-blur-xl',
+        // Solid, not backdrop-blurred: the blur re-renders every frame the transcript or meters behind it change.
+        'pointer-events-auto flex items-center rounded-[26px] border border-af-border-strong bg-af-elevated px-4 py-3 text-af-text shadow-2xl',
         isRecording || isProcessing ? 'w-full min-w-0 gap-3' : 'w-max gap-4',
       )}
     >

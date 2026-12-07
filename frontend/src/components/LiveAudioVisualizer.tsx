@@ -235,10 +235,11 @@ export function LiveAudioVisualizer({
         return (
         <div
           key={index}
-          className={`${fill ? 'flex-1 min-w-[2px]' : 'w-[3px]'} rounded-sm transition-[height,opacity,background-color] duration-100 ease-out`}
+          className={`${fill ? 'flex-1 min-w-[2px]' : 'w-[3px]'} h-full origin-bottom rounded-sm transition-[transform,opacity,background-color] duration-100 ease-out`}
+          // scaleY instead of height: the meter animates without relayout.
           style={{
             backgroundColor: barColor,
-            height: `${Math.max(4, shown * 100)}%`,
+            transform: `scaleY(${Math.max(0.04, shown)})`,
             opacity: active ? 0.45 + shown * 0.55 : 0.45,
           }}
         />

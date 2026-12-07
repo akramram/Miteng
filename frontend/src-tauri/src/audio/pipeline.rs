@@ -1380,7 +1380,7 @@ impl AudioPipeline {
 
                     // LIVE METER: emit per-source RMS/peak for the frontend visualizer.
                     // Each incoming chunk is single-source (mic OR system); throttle to
-                    // ~25 updates/sec per source so the meter stays smooth and cheap.
+                    // ~12 updates/sec per source: every event re-renders the meters in each webview.
                     if let Some(ref level_tx) = self.level_sender {
                         let is_mic = matches!(chunk.device_type, DeviceType::Microphone);
                         let now = std::time::Instant::now();
@@ -1389,7 +1389,7 @@ impl AudioPipeline {
                         } else {
                             &mut self.last_sys_level_emit
                         };
-                        if !chunk.data.is_empty() && now.duration_since(*last).as_millis() >= 40 {
+                        if !chunk.data.is_empty() && now.duration_since(*last).as_millis() >= 80 {
                             *last = now;
                             let n = chunk.data.len() as f32;
                             let rms = (chunk.data.iter().map(|&x| x * x).sum::<f32>() / n).sqrt();
