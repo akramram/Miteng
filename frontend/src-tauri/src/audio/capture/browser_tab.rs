@@ -282,6 +282,11 @@ fn install_extension_folder<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> any
     use tauri::Manager;
     let source = app.path().resource_dir()?.join("resources").join("browser-extension");
     let target = extension_folder();
+    // Start clean so files a newer extension dropped do not linger.
+    match std::fs::remove_dir_all(&target) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.into()),
+        _ => {}
+    }
     copy_dir(&source, &target)?;
     Ok(target)
 }
