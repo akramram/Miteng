@@ -3,11 +3,14 @@
 /** Meetings filed in no group and the action items still open from them. */
 import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
-import { ArrowLeft, Search } from 'lucide-react';
+import { ArrowLeft, FolderInput, Search } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { Panel, Skeleton } from '@/components/ui/surface';
 import { ActionItemsList } from '@/components/actions/ActionItemsList';
-import { GroupMeetingList } from '@/components/groups/GroupBits';
+import { GroupMeetingList, GroupPicker } from '@/components/groups/GroupBits';
+import { moveMeetingsToGroup } from '@/lib/meeting-actions';
 import {
   listActionItems,
   listUngroupedMeetings,
@@ -21,6 +24,22 @@ export function UngroupedView() {
   const [meetings, setMeetings] = useState<GroupMeetingRow[] | null>(null);
   const [openItems, setOpenItems] = useState<ActionItem[] | null>(null);
   const [reloads, setReloads] = useState(0);
+  const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
+  // Only meetings still listed count; a search or a move can hide picked ones.
+  const picked = meetings?.filter((meeting) => selected.has(meeting.meetingId)) ?? [];
+
+  const toggle = (meetingId: string, on: boolean) =>
+    setSelected((current) => {
+      const next = new Set(current);
+      if (on) next.add(meetingId);
+      else next.delete(meetingId);
+      return next;
+    });
+
+  const moveTo = async (groupId: string | null, name?: string) => {
+    if (!groupId) return;
+    if (await moveMeetingsToGroup(picked.map((meeting) => meeting.meetingId), groupId, name)) setSelected(new Set());
+  };
 
   useEffect(() => {
     let current = true;
@@ -97,7 +116,30 @@ export function UngroupedView() {
             ) : meetings.length === 0 ? (
               <p className="py-3 text-[13px] text-af-text-3">{query.trim() ? 'No meetings match.' : 'Every meeting is in a group.'}</p>
             ) : (
-              <GroupMeetingList meetings={meetings} />
+              <>
+                <div className="mb-1 flex h-9 items-center gap-2.5 px-1">
+                  <Checkbox
+                    checked={picked.length === 0 ? false : picked.length === meetings.length ? true : 'indeterminate'}
+                    onCheckedChange={(checked) => setSelected(new Set(checked === true ? meetings.map((meeting) => meeting.meetingId) : []))}
+                    aria-label="Select all meetings"
+                  />
+                  <span className="flex-1 text-xs text-af-text-3">{picked.length ? `${picked.length} selected` : 'Select all'}</span>
+                  {picked.length > 0 && (
+                    <GroupPicker
+                      value={null}
+                      onChange={(groupId, name) => void moveTo(groupId, name)}
+                      align="end"
+                      trigger={
+                        <Button size="xs" variant="ghost">
+                          <FolderInput />
+                          Move to group
+                        </Button>
+                      }
+                    />
+                  )}
+                </div>
+                <GroupMeetingList meetings={meetings} selected={selected} onToggle={toggle} />
+              </>
             )}
           </Panel>
         </div>

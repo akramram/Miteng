@@ -10,6 +10,7 @@ import { Check, ChevronDown, Layers } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { GROUP_COLORS, groupColorVar } from '@/lib/group-colors';
 import { Combobox, type ComboboxOption } from '@/components/ui/combobox';
+import { Checkbox } from '@/components/ui/checkbox';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
 import { announceChange, createGroup, type GroupMeetingRow, type GroupSummary } from '@/lib/workspace-api';
 import { colorForName } from '@/lib/group-colors';
@@ -18,17 +19,36 @@ import Link from 'next/link';
 import { formatDuration, formatWhen, parseDate } from '@/lib/dates';
 import { displayTitle } from '@/lib/meeting-titles';
 
-/** A group's meetings (or those in no group): title, when, how long, who was there. */
-export function GroupMeetingList({ meetings }: { meetings: GroupMeetingRow[] }) {
+/**
+ * A group's meetings (or those in no group): title, when, how long, who was there.
+ * With `selected`, each row gets a checkbox.
+ */
+export function GroupMeetingList({
+  meetings,
+  selected,
+  onToggle,
+}: {
+  meetings: GroupMeetingRow[];
+  selected?: ReadonlySet<string>;
+  onToggle?: (meetingId: string, on: boolean) => void;
+}) {
   return (
     <ul className="af-appear -mx-1.5">
       {meetings.map((meeting) => {
         const date = parseDate(meeting.createdAt);
         return (
-          <li key={meeting.meetingId}>
+          <li key={meeting.meetingId} className="flex items-center gap-1">
+            {selected && (
+              <Checkbox
+                checked={selected.has(meeting.meetingId)}
+                onCheckedChange={(checked) => onToggle?.(meeting.meetingId, checked === true)}
+                aria-label={`Select ${displayTitle(meeting.title, meeting.createdAt)}`}
+                className="ml-1.5"
+              />
+            )}
             <Link
               href={`/meeting-details?id=${encodeURIComponent(meeting.meetingId)}`}
-              className="flex items-center gap-3 rounded-xl px-1.5 py-2 transition-colors hover:bg-af-hover/60"
+              className="flex min-w-0 flex-1 items-center gap-3 rounded-xl px-1.5 py-2 transition-colors hover:bg-af-hover/60"
             >
               <span className="min-w-0 flex-1">
                 <span className="block truncate text-[13px] font-medium text-af-text">{displayTitle(meeting.title, meeting.createdAt)}</span>

@@ -892,6 +892,14 @@ function handle(cmd: string, args: Args): unknown {
           })),
       };
     }
+    case 'api_list_ungrouped_meetings': {
+      const query = (args.query ?? '').toLowerCase();
+      return state.meetings
+        .filter((entry) => !entry.group_id)
+        .filter((entry) => !query || entry.title.toLowerCase().includes(query))
+        .sort((a, b) => b.created_at.localeCompare(a.created_at))
+        .map((entry) => ({ meetingId: entry.id, title: entry.title, createdAt: entry.created_at, durationSeconds: entry.duration_seconds, present: [] }));
+    }
     case 'api_create_group': {
       const group = { id: newId('group'), name: args.name, color: args.color ?? 'blue', kind: args.kind ?? 'other', description: args.description ?? null, schedule: args.schedule ?? null, language: args.language ?? null, createdAt: now() };
       state.groups.push(group);
