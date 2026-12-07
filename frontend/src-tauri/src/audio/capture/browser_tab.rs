@@ -2,10 +2,10 @@
 //! (`resources/browser-extension`) over a WebSocket on 127.0.0.1.
 //!
 //! Every tab of Edge or Chrome plays through the same audio process, so a
-//! process tap cannot single out a Meet or Teams tab. The extension captures
-//! the tab with `chrome.tabCapture`, like "share tab audio" does, and streams it
-//! here. Only the extension's origin may connect; its ID is fixed by the `key`
-//! in its manifest.
+//! process tap cannot single out a Meet or Teams tab. The extension listens to
+//! the tab's own media elements (tab capture would mute the tab and break the
+//! call's echo cancelling) and streams that audio here. Only the extension's
+//! origin may connect; its ID is fixed by the `key` in its manifest.
 //!
 //! Protocol: the extension sends a JSON text `hello` {sampleRate, title, url}
 //! and gets `{"type":"ready"}`; then binary frames of little-endian f32 mono
