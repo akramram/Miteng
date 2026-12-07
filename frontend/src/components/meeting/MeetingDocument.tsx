@@ -53,6 +53,7 @@ import { extractActionItems } from '@/lib/action-items';
 import { completeSummaryMarkdown } from '@/lib/summary-markdown';
 import { labelForCode } from '@/lib/summary-languages';
 import { readMeetingSummaryLanguage, saveMeetingSummaryLanguage } from '@/lib/summary-language-preferences';
+import { readDefaultTemplate, writeDefaultTemplate } from '@/hooks/meeting-details/useTemplates';
 import { CUSTOM_PROVIDER, customModelLabel, providerDisplayName } from '@/lib/custom-providers';
 import { useCustomProviders } from '@/hooks/useCustomProviders';
 import { AskModelSwitcher } from '@/components/meeting/AskModelSwitcher';
@@ -317,6 +318,7 @@ function NotesTab({
     }
   };
   const templateName = templates.find((template) => template.id === selectedTemplate)?.name ?? 'Standard';
+  const [defaultTemplate, setDefaultTemplate] = useState(readDefaultTemplate);
   const customProviders = useCustomProviders();
   const customServer = modelConfig?.provider === CUSTOM_PROVIDER
     ? customProviders?.find((server) => server.id === modelConfig.customProviderId)
@@ -457,9 +459,26 @@ function NotesTab({
                         ))}
                       </SelectContent>
                     </Select>
-                    <button type="button" onClick={onManageTemplates} className="text-[11px] text-af-accent hover:underline">
-                      Create or edit templates…
-                    </button>
+                    <div className="flex items-center justify-between gap-2">
+                      <button type="button" onClick={onManageTemplates} className="text-[11px] text-af-accent hover:underline">
+                        Create or edit templates…
+                      </button>
+                      {selectedTemplate === defaultTemplate ? (
+                        <span className="text-[11px] text-af-text-4">Default</span>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            writeDefaultTemplate(selectedTemplate);
+                            setDefaultTemplate(selectedTemplate);
+                            toast.success(`${templateName} is now the default template`);
+                          }}
+                          className="text-[11px] text-af-accent hover:underline"
+                        >
+                          Make default
+                        </button>
+                      )}
+                    </div>
                   </div>
                   <div className="space-y-1">
                     <span className="text-[11px] text-af-text-3">Language</span>

@@ -120,6 +120,17 @@ pub async fn api_save_meeting_summary<R: Runtime>(
     }
 }
 
+/// The template the meeting's current summary was written with, if known.
+#[tauri::command]
+pub async fn api_get_meeting_summary_template(
+    state: tauri::State<'_, AppState>,
+    meeting_id: String,
+) -> Result<Option<String>, String> {
+    SummaryProcessesRepository::template_id(state.db_manager.pool(), &meeting_id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
 /// Gets the per-meeting summary language override from metadata.json.
 #[tauri::command]
 pub async fn api_get_meeting_summary_language<R: Runtime>(

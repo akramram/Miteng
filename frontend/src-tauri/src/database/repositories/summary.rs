@@ -28,6 +28,16 @@ impl SummaryProcessesRepository {
         Ok(edited.unwrap_or(false))
     }
 
+    /// The template the meeting's current summary was written with.
+    pub async fn template_id(pool: &SqlitePool, meeting_id: &str) -> Result<Option<String>, sqlx::Error> {
+        let template: Option<Option<String>> =
+            sqlx::query_scalar("SELECT template_id FROM summary_processes WHERE meeting_id = ?")
+                .bind(meeting_id)
+                .fetch_optional(pool)
+                .await?;
+        Ok(template.flatten())
+    }
+
     /// Saves summary content. `user_edit` marks the text as the user's so
     /// regeneration asks before replacing it; app-side rewrites pass false.
     pub async fn update_meeting_summary(
@@ -139,6 +149,7 @@ impl SummaryProcessesRepository {
         pool: &SqlitePool,
         meeting_id: &str,
         result: Value, // Keep this as Value to handle both old and new formats if needed
+        template_id: &str,
         chunk_count: i64,
         processing_time: f64,
     ) -> Result<bool, sqlx::Error> {
@@ -149,11 +160,12 @@ impl SummaryProcessesRepository {
         let result = sqlx::query(
             r#"
             UPDATE summary_processes
-            SET status = 'completed', result = ?, updated_at = ?, end_time = ?, chunk_count = ?, processing_time = ?, error = NULL, result_backup = NULL, result_backup_timestamp = NULL, user_edited = 0
+            SET status = 'completed', result = ?, template_id = ?, updated_at = ?, end_time = ?, chunk_count = ?, processing_time = ?, error = NULL, result_backup = NULL, result_backup_timestamp = NULL, user_edited = 0
             WHERE meeting_id = ? AND status = 'PENDING'
             "#
         )
         .bind(result_str)
+        .bind(template_id)
         .bind(now)
         .bind(now)
         .bind(chunk_count)
@@ -244,5 +256,34 @@ impl SummaryProcessesRepository {
             meeting_id
         );
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sqlx::sqlite::SqlitePoolOptions;
+
+    #[tokio::test]
+    async fn a_finished_summary_remembers_its_template_and_a_failed_rerun_keeps_it() {
+        let pool = SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
+        sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+        sqlx::query("INSERT INTO meetings (id, title, created_at, updated_at) VALUES ('m', 'M', 'now', 'now')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let repo = SummaryProcessesRepository::template_id;
+        assert_eq!(repo(&pool, "m").await.unwrap(), None);
+
+        SummaryProcessesRepository::create_or_reset_process(&pool, "m").await.unwrap();
+        let done = SummaryProcessesRepository::update_process_completed(&pool, "m", serde_json::json!({"markdown": "x"}), "sales_call", 1, 0.1)
+            .await
+            .unwrap();
+        assert!(done);
+        assert_eq!(repo(&pool, "m").await.unwrap().as_deref(), Some("sales_call"));
+
+        SummaryProcessesRepository::create_or_reset_process(&pool, "m").await.unwrap();
+        SummaryProcessesRepository::update_process_failed(&pool, "m", "boom").await.unwrap();
+        assert_eq!(repo(&pool, "m").await.unwrap().as_deref(), Some("sales_call"));
     }
 }

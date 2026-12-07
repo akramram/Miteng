@@ -139,7 +139,7 @@ export default function PageContent({
   const [topicDraft, setTopicDraft] = useState<TopicMarker[]>([]);
 
   const meetingData = useMeetingData({ meeting, summaryData });
-  const templates = useTemplates();
+  const templates = useTemplates(meeting.id);
   const meetingOperations = useMeetingOperations({ meeting });
   const audio = useMeetingAudio(meeting.id, audioRevision);
   // Labs: waveform and slower speeds in the player, Clean/Verbatim transcript.

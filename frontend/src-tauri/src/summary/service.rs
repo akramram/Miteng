@@ -993,6 +993,7 @@ impl SummaryService {
                     &pool,
                     &meeting_id,
                     result_json.clone(),
+                    &template_id,
                     num_chunks,
                     duration,
                 )

@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { invoke as invokeTauri } from '@tauri-apps/api/core';
 import { toast } from 'sonner';
 import Analytics from '@/lib/analytics';
@@ -24,13 +24,16 @@ export function writeDefaultTemplate(id: string): void {
   }
 }
 
-export function useTemplates() {
+/** Templates and the one selected. With `meetingId`, starts from the template its summary was written with. */
+export function useTemplates(meetingId?: string) {
   const [availableTemplates, setAvailableTemplates] = useState<Array<{
     id: string;
     name: string;
     description: string;
   }>>([]);
   const [selectedTemplate, setSelectedTemplate] = useState<string>(readDefaultTemplate);
+  // A choice made before the meeting's own template arrives wins.
+  const picked = useRef(false);
 
   const refreshTemplates = useCallback(async () => {
     try {
@@ -49,10 +52,22 @@ export function useTemplates() {
     }
   }, []);
 
-  // Fetch available templates on mount
   useEffect(() => {
-    void refreshTemplates();
-  }, [refreshTemplates]);
+    let current = true;
+    picked.current = false;
+    setSelectedTemplate(readDefaultTemplate());
+    void Promise.all([
+      refreshTemplates(),
+      meetingId
+        ? (invokeTauri('api_get_meeting_summary_template', { meetingId }) as Promise<string | null>).catch(() => null)
+        : null,
+    ]).then(([templates, used]) => {
+      if (current && used && !picked.current && templates.some((t) => t.id === used)) setSelectedTemplate(used);
+    });
+    return () => {
+      current = false;
+    };
+  }, [refreshTemplates, meetingId]);
 
   // Create or overwrite a custom template. `templateJson` must match the template schema.
   const saveCustomTemplate = useCallback(async (templateId: string, templateJson: string) => {
@@ -84,6 +99,7 @@ export function useTemplates() {
 
   // Handle template selection
   const handleTemplateSelection = useCallback((templateId: string, templateName: string) => {
+    picked.current = true;
     setSelectedTemplate(templateId);
     toast.success('Template selected', {
       description: `Using "${templateName}" template for summary generation`,
