@@ -268,6 +268,10 @@ changing the signed executable payloads.
 
 ## 6. Tests, qualification, and historical notes
 
+Local Apple Silicon builds use `frontend/scripts/build-macos-apple-silicon.sh`.
+It pins CMake to Homebrew `openssl@3` because llama.cpp's vendored cpp-httplib
+fails to compile against OpenSSL 4 headers; a stale llama-cpp-sys-2 CMake cache
+must be deleted after the OpenSSL root changes.
 macOS publication supports an explicitly labeled CI-qualified preview via
 `publish-macos.yml` (`preview=true`). It records no physical-test attestation,
 publishes a separate non-Latest prerelease, and retains artifact/hash/source
