@@ -196,6 +196,49 @@ skimmable; use Markdown (bullets, short paragraphs, code blocks when relevant).{
     Ok(answer)
 }
 
+/// One short "what did I miss" recap of a single live window. The chain of
+/// context is owned by the caller: it passes only that window's transcript and
+/// the previous window's recap, never the full history, so the prompt stays
+/// small however long the meeting runs. Uses the Ask AI model selection.
+#[tauri::command]
+pub async fn live_recap(
+    state: State<'_, crate::state::AppState>,
+    range_label: String,
+    transcript: String,
+    previous_recap: Option<String>,
+) -> Result<String, String> {
+    if transcript.trim().is_empty() {
+        return Err("Nothing was said in this window".to_string());
+    }
+    let model = resolve_assistant_model(state.db_manager.pool()).await?;
+
+    let system_prompt = "You write very short live meeting recaps for someone who looked away \
+for a few minutes. Summarize ONLY the new transcript window: 3 to 5 terse Markdown bullets, no \
+heading, no preamble. Cover decisions, action items, open questions and topic changes. The \
+previous recap is background only; do not repeat it. Write in the dominant language of the \
+transcript.";
+    let previous = previous_recap.unwrap_or_default();
+    let user_prompt = format!(
+        "{}NEW TRANSCRIPT WINDOW ({}):\n\"\"\"\n{}\n\"\"\"",
+        if previous.trim().is_empty() {
+            String::new()
+        } else {
+            format!("PREVIOUS RECAP (context only):\n{}\n\n", previous.trim())
+        },
+        range_label.trim(),
+        transcript.trim()
+    );
+
+    let recap = generate_assistant_answer(&model, system_prompt, &user_prompt, 400, 0.3).await?;
+    info!(
+        "Live recap {} via {} ({} chars)",
+        range_label,
+        model.provider_name,
+        recap.len()
+    );
+    Ok(recap)
+}
+
 /// Ask about a durable person profile using only explicitly attributed SQLite
 /// messages and the visible summaries of meetings linked to that profile.
 #[tauri::command]

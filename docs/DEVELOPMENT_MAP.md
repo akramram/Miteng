@@ -146,6 +146,23 @@ VAD boundaries, ASR time, and queue load also contribute. Timeline lookup waits
 at most 1.5 s; history is limited to ten minutes. Missing/failed results retain
 source labels rather than guessing a speaker or switching engines.
 
+### Live side panel: Ask AI model and periodic recaps
+
+`components/recording/LivePanel.tsx` hosts Speakers | Notes | Ask AI | Recap.
+The Ask AI tab reuses `meeting/AskModelSwitcher`, which writes the global Ask AI
+model setting (`api_save_assistant_model_config`); `ask_live_assistant` and
+`live_recap` resolve it per call, so a mid-call switch applies to the next
+question and recap and persists after the call.
+
+`useLiveRecaps` (`components/recording/LiveRecap.tsx`) is owned by LivePanel so
+it runs on every tab. Windows follow the active recording clock (pauses
+excluded) and close 20 s after their end so late ASR lines land; lines are
+selected by `audio_start_time`. Calls run one at a time; each sends only its
+window plus the last successful earlier recap (`live_recap` in
+`live_assistant.rs`). Empty windows make no call; failures show Retry. Recaps
+and prefs live in localStorage (`lib/live-recap.ts`), cleared by
+`begin/endLiveSession`, and are not saved with the meeting. No tests yet.
+
 ## 3. Post-call processing and model selection
 
 Summary-generated title ownership, placeholder rejection and completion refresh

@@ -893,6 +893,7 @@ pub fn run() {
             summary::template_commands::api_delete_custom_template,
             summary::template_commands::api_is_custom_template,
             live_assistant::ask_live_assistant,
+            live_assistant::live_recap,
             live_assistant::ask_person,
             live_assistant::api_ask_meeting,
             live_assistant::ollama_embed,

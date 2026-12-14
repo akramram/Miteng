@@ -5,6 +5,7 @@
  * meeting is saved, then land on the saved meeting.
  */
 import { defaultMeetingTitle, finalizeDefaultTitle, groupMeetingTitle } from '@/lib/meeting-titles';
+import { clearRecaps } from '@/lib/live-recap';
 
 const TITLE_KEY = 'af-live-title';
 const NOTES_KEY = 'af-live-notes';
@@ -84,11 +85,13 @@ export function writeLiveNotes(notes: { markdown: string; json: unknown[] | null
 /** A new recording starts with its automatic title and an empty page. */
 export function beginLiveSession(title: string, startedAt: number) {
   writeLiveNotes(null);
+  clearRecaps();
   writeLiveTitle({ title, manual: false, startedAt });
 }
 
 export function endLiveSession() {
   writeLiveNotes(null);
+  clearRecaps();
   writeLiveTitle(null);
 }
 
