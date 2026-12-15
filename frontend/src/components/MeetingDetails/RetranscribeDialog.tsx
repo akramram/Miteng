@@ -122,6 +122,9 @@ export function RetranscribeDialog({
     const name = selectedModelKey.slice(colonIndex + 1);
     return availableModels.find(m => m.provider === provider && m.name === name);
   }, [selectedModelKey, availableModels]);
+  const selectedModelLabel = selectedModelDetails
+    ? `${selectedModelDetails.displayName}${selectedModelDetails.size_mb > 0 ? ` (${Math.round(selectedModelDetails.size_mb)} MB)` : ''}`
+    : undefined;
   const isParakeetModel = selectedModelDetails?.provider === 'parakeet';
 
   useEffect(() => {
@@ -345,7 +348,7 @@ export function RetranscribeDialog({
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogContent
-        className="max-h-[85vh] overflow-y-auto sm:max-w-[500px]"
+        className="max-h-[85vh] overflow-y-auto overflow-x-hidden sm:max-w-xl [&>*]:min-w-0"
         onEscapeKeyDown={handleEscapeKeyDown}
         onInteractOutside={handleInteractOutside}
       >
@@ -377,7 +380,7 @@ export function RetranscribeDialog({
           </DialogDescription>
         </DialogHeader>
 
-        <div className="space-y-4 py-4">
+        <div className="min-w-0 space-y-4 py-4">
           {!isProcessing && !error && (
             !isParakeetModel ? (
               <div className="space-y-3">
@@ -437,12 +440,17 @@ export function RetranscribeDialog({
                 }}
                 disabled={loadingModels}
               >
-                <SelectTrigger className="w-full">
+                <SelectTrigger
+                  className="w-full min-w-0 overflow-hidden [&>span]:min-w-0 [&>span]:truncate [&>span]:block"
+                  title={selectedModelLabel}
+                >
                   <SelectValue placeholder={loadingModels ? "Loading models..." : "Select model"} />
                 </SelectTrigger>
-                <SelectContent>
+                <SelectContent className="max-w-[var(--radix-select-trigger-width)]">
                   {availableModels.map((model) => (
-                    <SelectItem key={`${model.provider}:${model.name}`} value={`${model.provider}:${model.name}`}>
+                    <SelectItem
+                      className="whitespace-normal break-words"
+                      key={`${model.provider}:${model.name}`} value={`${model.provider}:${model.name}`}>
                       {model.displayName}{model.size_mb > 0 ? ` (${Math.round(model.size_mb)} MB)` : ''}
                     </SelectItem>
                   ))}
