@@ -480,6 +480,8 @@ function handle(cmd: string, args: Args): unknown {
       return [{ name: 'parakeet-tdt-0.6b-v3-int8', status: 'Available', size_mb: 670 }];
     case 'api_get_post_call_transcript_config':
       return { provider: 'live', model: '' };
+    case 'api_get_remote_asr_config':
+      return { baseUrl: 'http://192.168.0.15:8000', model: 'Systran/faster-whisper-large-v3', apiKey: null };
     case 'api_get_vocabulary':
       return { global: '', meeting: '' };
     case 'parakeet_has_available_models':

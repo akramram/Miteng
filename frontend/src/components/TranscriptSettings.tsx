@@ -3,16 +3,17 @@ import { Spinner } from '@/components/ui/spinner';
 import { invoke } from '@tauri-apps/api/core';
 import { OPTIONAL_MODEL_PREFERENCES_CHANGED } from '@/lib/optional-model-activation';
 import { useOptionalModelDownloads } from '@/contexts/OptionalModelDownloadsContext';
-import { BookOpen, Check, CheckCircle2, ChevronDown, Clock3, Languages, Radio, Zap } from 'lucide-react';
+import { BookOpen, Check, CheckCircle2, ChevronDown, Clock3, Languages, Radio, Server, Zap } from 'lucide-react';
 import { toast } from 'sonner';
 import { Textarea } from './ui/textarea';
 import { Button } from './ui/button';
 import { Label } from './ui/label';
+import { Input } from './ui/input';
 import { Switch } from './ui/switch';
 import { RecordingPreferences } from './RecordingSettings';
 import { ModelManager } from './WhisperModelManager';
 import { ParakeetModelManager } from './ParakeetModelManager';
-import type { RawModelInfo } from '@/hooks/useTranscriptionModels';
+import type { RawModelInfo, RemoteAsrConfig } from '@/hooks/useTranscriptionModels';
 import { isVisibleParakeetModel } from '@/lib/parakeet';
 import { useLabs } from '@/hooks/useLabs';
 
@@ -34,7 +35,7 @@ interface VocabularyConfig {
 }
 
 interface PostCallTranscriptConfig {
-    provider: 'live' | 'whisper' | 'parakeet';
+    provider: 'live' | 'whisper' | 'parakeet' | 'remote';
     model: string;
 }
 
@@ -47,6 +48,15 @@ const DEFAULT_POST_CALL_CONFIG: PostCallTranscriptConfig = {
     provider: 'live',
     model: '',
 };
+
+// Mirrors remote_asr::DEFAULT_* until the saved values load.
+const DEFAULT_REMOTE_CONFIG: RemoteAsrConfig = {
+    baseUrl: 'http://192.168.0.15:8000',
+    model: 'Systran/faster-whisper-large-v3',
+    apiKey: null,
+};
+
+type RemoteStatus = { kind: 'idle' | 'busy' | 'ok' | 'error'; message?: string };
 
 export function TranscriptSettings({ transcriptModelConfig, setTranscriptModelConfig, onModelSelect }: TranscriptSettingsProps) {
     const { jobs } = useOptionalModelDownloads();
@@ -66,6 +76,8 @@ export function TranscriptSettings({ transcriptModelConfig, setTranscriptModelCo
     const [vocabularySaved, setVocabularySaved] = useState(false);
     const [vocabularyError, setVocabularyError] = useState<string | null>(null);
     const [realTimeTranscription, setRealTimeTranscription] = useState(false);
+    const [remoteConfig, setRemoteConfig] = useState<RemoteAsrConfig>(DEFAULT_REMOTE_CONFIG);
+    const [remoteStatus, setRemoteStatus] = useState<RemoteStatus>({ kind: 'idle' });
     // Labs speech options that are on are named on the engine they change.
     const { labs } = useLabs();
     const vocabularyRevisionRef = useRef(0);
@@ -88,6 +100,12 @@ export function TranscriptSettings({ transcriptModelConfig, setTranscriptModelCo
         };
         window.addEventListener(OPTIONAL_MODEL_PREFERENCES_CHANGED, refreshPostCall);
         return () => { disposed = true; window.removeEventListener(OPTIONAL_MODEL_PREFERENCES_CHANGED, refreshPostCall); };
+    }, []);
+
+    useEffect(() => {
+        invoke<RemoteAsrConfig>('api_get_remote_asr_config')
+            .then((config) => { if (config) setRemoteConfig(config); })
+            .catch((error) => console.error('Failed to load remote transcription settings:', error));
     }, []);
 
     useEffect(() => {
@@ -235,6 +253,56 @@ export function TranscriptSettings({ transcriptModelConfig, setTranscriptModelCo
             if (postCallRevisionRef.current === revision) {
                 setIsSavingPostCall(false);
             }
+        }
+    };
+
+    const updateRemoteField = (field: keyof RemoteAsrConfig, value: string) => {
+        setRemoteConfig((previous) => ({ ...previous, [field]: value }));
+        setRemoteStatus({ kind: 'idle' });
+    };
+
+    // The native side normalizes the URL and, when remote is the selected
+    // post-call provider, moves its post-call model to the saved model id.
+    const saveRemoteConfig = async (): Promise<RemoteAsrConfig | null> => {
+        setRemoteStatus({ kind: 'busy', message: 'Saving…' });
+        try {
+            const saved = await invoke<RemoteAsrConfig>('api_save_remote_asr_config', {
+                baseUrl: remoteConfig.baseUrl,
+                model: remoteConfig.model,
+                apiKey: remoteConfig.apiKey || null,
+            });
+            setRemoteConfig(saved);
+            if (postCallConfig.provider === 'remote') setPostCallConfig({ provider: 'remote', model: saved.model });
+            setRemoteStatus({ kind: 'ok', message: 'Remote server saved' });
+            return saved;
+        } catch (error) {
+            setRemoteStatus({ kind: 'error', message: typeof error === 'string' ? error : String(error) });
+            return null;
+        }
+    };
+
+    const selectRemote = async () => {
+        if (remoteStatus.kind === 'busy' || isLoadingPostCall || isSavingPostCall) return;
+        const saved = await saveRemoteConfig();
+        if (saved) await savePostCallConfig({ provider: 'remote', model: saved.model });
+    };
+
+    const testRemoteConnection = async () => {
+        setRemoteStatus({ kind: 'busy', message: 'Connecting…' });
+        try {
+            const models = await invoke<string[]>('remote_asr_test_connection', {
+                baseUrl: remoteConfig.baseUrl,
+                apiKey: remoteConfig.apiKey || null,
+            });
+            const model = remoteConfig.model.trim();
+            setRemoteStatus({
+                kind: 'ok',
+                message: models.includes(model)
+                    ? `Connected · ${model} is available`
+                    : `Connected · ${models.length} model${models.length === 1 ? '' : 's'} listed, but not ${model}`,
+            });
+        } catch (error) {
+            setRemoteStatus({ kind: 'error', message: typeof error === 'string' ? error : String(error) });
         }
     };
 
@@ -602,13 +670,102 @@ export function TranscriptSettings({ transcriptModelConfig, setTranscriptModelCo
                     </div>
                 </div>
 
+                <div
+                    className={`space-y-3 rounded-xl border p-4 transition-colors ${!isLoadingPostCall && !isSavingPostCall ? 'cursor-pointer hover:border-[var(--af-accent)]' : ''} ${effectivePostCallProvider === 'remote'
+                    ? 'border-[var(--af-accent)] bg-[var(--af-accent-soft)] ring-1 ring-af-accent/50'
+                    : 'border-[var(--af-border-strong)] bg-[var(--af-panel-2)]'}`}
+                    role="button"
+                    tabIndex={0}
+                    aria-pressed={effectivePostCallProvider === 'remote'}
+                    onClick={() => void selectRemote()}
+                    onKeyDown={(event) => {
+                        if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) {
+                            event.preventDefault();
+                            void selectRemote();
+                        }
+                    }}
+                >
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                        <div className="flex min-w-0 items-start gap-3">
+                            <Server className="mt-0.5 h-5 w-5 shrink-0 text-af-accent" />
+                            <div>
+                                <h4 className="font-semibold">Remote (OpenAI-compatible)</h4>
+                                <p className="mt-1 text-sm text-[var(--af-text-2)]">
+                                    Sends the recording, in short WAV parts, to a Whisper server on your network (for example speaches or faster-whisper) instead of running a model on this computer. Language selection and global vocabulary are passed to the server.
+                                </p>
+                            </div>
+                        </div>
+                        {effectivePostCallProvider === 'remote' ? (
+                            <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-af-accent/40 bg-af-accent/10 px-2.5 py-1 text-xs font-medium text-af-accent">
+                                <CheckCircle2 className="h-3.5 w-3.5" /> Selected for post-call
+                            </span>
+                        ) : (
+                            <span className="rounded-full border border-[var(--af-border-strong)] px-2.5 py-1 text-xs font-medium text-[var(--af-text-2)]">
+                                Click to select
+                            </span>
+                        )}
+                    </div>
+                    <div
+                        className="grid gap-3 border-t border-af-border pt-3 sm:grid-cols-2"
+                        onClick={(event) => event.stopPropagation()}
+                        onKeyDown={(event) => event.stopPropagation()}
+                    >
+                        <div className="space-y-1.5 sm:col-span-2">
+                            <Label htmlFor="remote-asr-base-url" className="text-xs">Server URL</Label>
+                            <Input
+                                id="remote-asr-base-url"
+                                value={remoteConfig.baseUrl}
+                                onChange={(event) => updateRemoteField('baseUrl', event.target.value)}
+                                placeholder={DEFAULT_REMOTE_CONFIG.baseUrl}
+                                spellCheck={false}
+                                autoComplete="off"
+                            />
+                        </div>
+                        <div className="space-y-1.5">
+                            <Label htmlFor="remote-asr-model" className="text-xs">Model id</Label>
+                            <Input
+                                id="remote-asr-model"
+                                value={remoteConfig.model}
+                                onChange={(event) => updateRemoteField('model', event.target.value)}
+                                placeholder={DEFAULT_REMOTE_CONFIG.model}
+                                spellCheck={false}
+                                autoComplete="off"
+                            />
+                        </div>
+                        <div className="space-y-1.5">
+                            <Label htmlFor="remote-asr-api-key" className="text-xs">API key (optional)</Label>
+                            <Input
+                                id="remote-asr-api-key"
+                                type="password"
+                                value={remoteConfig.apiKey ?? ''}
+                                onChange={(event) => updateRemoteField('apiKey', event.target.value)}
+                                autoComplete="off"
+                            />
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2 sm:col-span-2">
+                            <Button type="button" size="sm" variant="outline" disabled={remoteStatus.kind === 'busy'} onClick={() => void testRemoteConnection()}>
+                                Test connection
+                            </Button>
+                            <Button type="button" size="sm" disabled={remoteStatus.kind === 'busy'} onClick={() => void saveRemoteConfig()}>
+                                Save
+                            </Button>
+                            <span
+                                role="status"
+                                className={`min-w-0 flex-1 break-words text-xs ${remoteStatus.kind === 'error' ? 'text-af-danger' : remoteStatus.kind === 'ok' ? 'text-af-success' : 'text-[var(--af-text-3)]'}`}
+                            >
+                                {remoteStatus.message}
+                            </span>
+                        </div>
+                    </div>
+                </div>
+
                 <div className="min-h-5 text-xs">
                     {postCallError ? (
                         <span className="text-af-danger">{postCallError}</span>
                     ) : postCallSaved ? (
                         <span className="inline-flex items-center gap-1 text-af-success"><Check className="h-3.5 w-3.5" /> Post-call default saved</span>
                     ) : postCallConfig.provider === 'live' ? (
-                        <span className="text-[var(--af-text-3)]">This currently follows your live model. Choosing either card makes post-call selection independent.</span>
+                        <span className="text-[var(--af-text-3)]">This currently follows your live model. Choosing any card makes post-call selection independent.</span>
                     ) : null}
                 </div>
 

@@ -7,6 +7,8 @@ use super::constants::AUDIO_EXTENSIONS;
 use crate::config::{DEFAULT_WHISPER_MODEL, DEFAULT_PARAKEET_MODEL};
 use crate::database::models::DateTimeUtc;
 use crate::database::repositories::vocabulary::VocabularyRepository;
+use crate::database::repositories::setting::{RemoteAsrConfig, SettingsRepository};
+use super::remote_asr;
 use crate::parakeet_engine::ParakeetEngine;
 use crate::state::AppState;
 use crate::whisper_engine::WhisperEngine;
@@ -109,7 +111,14 @@ async fn start_retranscription<R: Runtime>(
     vocabulary: Option<String>,
 ) -> Result<RetranscriptionResult> {
     let use_parakeet = provider.as_deref() == Some("parakeet");
-    let batch_lease = super::common::acquire_stt_batch_lease().await;
+    // A remote server loads nothing here, so it needs no engine lifecycle
+    // lease and nothing to unload afterwards.
+    let is_remote = provider.as_deref() == Some("remote");
+    let batch_lease = if is_remote {
+        None
+    } else {
+        Some(super::common::acquire_stt_batch_lease().await)
+    };
     let result = run_retranscription(
         app.clone(),
         meeting_id.clone(),
@@ -120,10 +129,11 @@ async fn start_retranscription<R: Runtime>(
         vocabulary,
     )
     .await;
-    drop(batch_lease);
-
-    // Unload the engine after the batch job (success, failure, or cancellation)
-    super::common::unload_engine_after_batch(use_parakeet).await;
+    if let Some(batch_lease) = batch_lease {
+        drop(batch_lease);
+        // Unload the engine after the batch job (success, failure, or cancellation)
+        super::common::unload_engine_after_batch(use_parakeet).await;
+    }
 
     // Guard will automatically clear flag on drop
     // No need for manual: RETRANSCRIPTION_IN_PROGRESS.store(false, Ordering::SeqCst);
@@ -316,6 +326,14 @@ pub(crate) fn assign_pieces(spans: &[(f64, f64)], pieces: &[(f64, f64, String)])
     texts
 }
 
+/// The engine a retranscription runs on. Whisper and remote share the
+/// packing path; Parakeet transcribes each utterance on its own.
+enum Asr {
+    Whisper(Arc<WhisperEngine>),
+    Parakeet(Arc<ParakeetEngine>),
+    Remote(reqwest::Client, RemoteAsrConfig),
+}
+
 /// Internal function to run retranscription
 async fn run_retranscription<R: Runtime>(
     app: AppHandle<R>,
@@ -329,9 +347,6 @@ async fn run_retranscription<R: Runtime>(
     let folder_path = PathBuf::from(&meeting_folder_path);
     let audio_path = find_audio_file(&folder_path)?;
     let sources = find_retranscription_sources(&folder_path, &audio_path);
-
-    // Determine which provider to use (default to whisper)
-    let use_parakeet = provider.as_deref() == Some("parakeet");
 
     info!(
         "Starting retranscription for meeting {} with language {:?}, model {:?}, provider {:?}",
@@ -457,18 +472,35 @@ async fn run_retranscription<R: Runtime>(
         return Err(anyhow!("No speech detected in audio file"));
     }
 
-    emit_progress(&app, &meeting_id, "transcribing", 25, "Loading transcription engine...");
-
-    // Initialize the appropriate engine once (not per-segment)
-    let whisper_engine = if !use_parakeet {
-        Some(get_or_init_whisper(&app, model.as_deref()).await?)
-    } else {
-        None
-    };
-    let parakeet_engine = if use_parakeet {
-        Some(get_or_init_parakeet(&app, model.as_deref()).await?)
-    } else {
-        None
+    // Initialize the selected engine once (not per-segment). Default: Whisper.
+    let asr = match provider.as_deref() {
+        Some("remote") => {
+            let app_state = app
+                .try_state::<AppState>()
+                .ok_or_else(|| anyhow!("App state not available"))?;
+            let mut config = SettingsRepository::get_remote_asr_config(app_state.db_manager.pool())
+                .await
+                .map_err(|e| anyhow!("Failed to load remote transcription settings: {}", e))?;
+            if let Some(model) = model.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
+                config.model = model.to_string();
+            }
+            emit_progress(
+                &app,
+                &meeting_id,
+                "transcribing",
+                25,
+                &format!("Sending audio to {}...", config.base_url),
+            );
+            Asr::Remote(remote_asr::client()?, config)
+        }
+        Some("parakeet") => {
+            emit_progress(&app, &meeting_id, "transcribing", 25, "Loading transcription engine...");
+            Asr::Parakeet(get_or_init_parakeet(&app, model.as_deref()).await?)
+        }
+        _ => {
+            emit_progress(&app, &meeting_id, "transcribing", 25, "Loading transcription engine...");
+            Asr::Whisper(get_or_init_whisper(&app, model.as_deref()).await?)
+        }
     };
 
     // Split very long segments at silence boundaries for better transcription quality.
@@ -522,7 +554,7 @@ async fn run_retranscription<R: Runtime>(
         .collect();
 
     let mut texts: Vec<Option<(String, f32)>> = vec![None; processable_count];
-    if let Some(engine) = parakeet_engine.as_ref() {
+    if let Asr::Parakeet(engine) = &asr {
         for (i, (segment, _)) in processable_segments.iter().enumerate() {
             if RETRANSCRIPTION_CANCELLED.load(Ordering::SeqCst) {
                 return Err(anyhow!("Retranscription cancelled"));
@@ -545,7 +577,7 @@ async fn run_retranscription<R: Runtime>(
             texts[i] = Some((text, 0.9));
         }
     } else {
-        let engine = whisper_engine.as_ref().unwrap();
+        let engine_name = if matches!(asr, Asr::Remote(..)) { "remote" } else { "Whisper" };
         let eligible: Vec<(usize, usize, Option<&'static str>)> = processable_segments
             .iter()
             .enumerate()
@@ -553,7 +585,7 @@ async fn run_retranscription<R: Runtime>(
             .map(|(i, (segment, hint))| (i, segment.samples.len(), *hint))
             .collect();
         let packs = plan_packs(&eligible);
-        info!("Transcribing {} segments in {} Whisper calls", eligible.len(), packs.len());
+        info!("Transcribing {} segments in {} {} calls", eligible.len(), packs.len(), engine_name);
         for (pack_index, pack) in packs.iter().enumerate() {
             if RETRANSCRIPTION_CANCELLED.load(Ordering::SeqCst) {
                 return Err(anyhow!("Retranscription cancelled"));
@@ -567,10 +599,17 @@ async fn run_retranscription<R: Runtime>(
                 &format!("Transcribing part {} of {}...", pack_index + 1, packs.len()),
             );
             let (audio, spans) = pack_audio(pack.iter().map(|&i| processable_segments[i].0.samples.as_slice()));
-            let pieces = engine
-                .transcribe_timed(&audio, language.as_deref(), vocabulary.as_deref())
-                .await
-                .map_err(|e| anyhow!("Whisper transcription failed on part {}: {}", pack_index + 1, e))?;
+            let pieces = match &asr {
+                Asr::Whisper(engine) => engine
+                    .transcribe_timed(&audio, language.as_deref(), vocabulary.as_deref())
+                    .await
+                    .map_err(|e| anyhow!("{}", e)),
+                Asr::Remote(client, config) => {
+                    remote_asr::transcribe(client, config, &audio, language.as_deref(), vocabulary.as_deref()).await
+                }
+                Asr::Parakeet(_) => unreachable!("Parakeet transcribes per segment above"),
+            }
+            .map_err(|e| anyhow!("{} transcription failed on part {}: {}", engine_name, pack_index + 1, e))?;
             for (member, text) in pack.iter().zip(assign_pieces(&spans, &pieces)) {
                 let text = crate::whisper_engine::WhisperEngine::clean_repetitive_text(&text);
                 if !text.is_empty() {

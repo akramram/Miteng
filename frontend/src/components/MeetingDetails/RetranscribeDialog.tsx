@@ -62,7 +62,7 @@ interface VocabularyConfig {
 }
 
 interface PostCallTranscriptConfig {
-  provider: 'live' | 'whisper' | 'parakeet';
+  provider: 'live' | 'whisper' | 'parakeet' | 'remote';
   model: string;
 }
 
@@ -95,7 +95,7 @@ export function RetranscribeDialog({
     hasParakeetModel,
     fetchModels,
     resetSelection,
-  } = useTranscriptionModels(transcriptModelConfig);
+  } = useTranscriptionModels(transcriptModelConfig, true);
 
   const openWhisperSettings = () => {
     sessionStorage.setItem('meetily-settings-tab', 'Transcriptionmodels');
@@ -397,7 +397,7 @@ export function RetranscribeDialog({
                     ))}
                   </SelectContent>
                 </Select>
-                {selectedLang === 'auto-translate' && selectedModelDetails && !canTranslate(selectedModelDetails.name) ? (
+                {selectedLang === 'auto-translate' && selectedModelDetails?.provider === 'whisper' && !canTranslate(selectedModelDetails.name) ? (
                   <p className="text-xs text-af-warning">
                     {selectedModelDetails.name} can't translate; it transcribes in the original language. Pick Whisper Medium, Small, Large v3 or Base below.
                   </p>
@@ -443,7 +443,7 @@ export function RetranscribeDialog({
                 <SelectContent>
                   {availableModels.map((model) => (
                     <SelectItem key={`${model.provider}:${model.name}`} value={`${model.provider}:${model.name}`}>
-                      {model.displayName} ({Math.round(model.size_mb)} MB)
+                      {model.displayName}{model.size_mb > 0 ? ` (${Math.round(model.size_mb)} MB)` : ''}
                     </SelectItem>
                   ))}
                   {!hasWhisperModel && (

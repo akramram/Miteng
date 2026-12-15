@@ -186,6 +186,24 @@ state for dialogs, including native activation events and stale-response guards.
 Live ASR and post-call ASR defaults are independent. Optional Whisper activation
 saves the **post-call** default; it must not replace the live Parakeet selection.
 
+Post-call provider `remote` sends retranscription to an OpenAI-compatible server
+(speaches/faster-whisper) instead of a local engine. `audio/remote_asr.rs` owns the
+request: each packed call from `plan_packs`/`pack_audio` becomes one 16 kHz mono
+16-bit WAV POSTed to `{base}/v1/audio/transcriptions` (`auto-translate` uses
+`/translations`) with `model`, `language` when set, the effective vocabulary as
+`prompt`, and `response_format=verbose_json`; segments map to the same timed
+pieces as `WhisperEngine::transcribe_timed`. Base URL, model id and optional key
+live in `transcript_settings.remoteAsr*` (`SettingsRepository::*_remote_asr_config`);
+saving moves `postCallModel` when remote is selected. No engine lease, load or
+unload happens for remote, and unreachable/non-2xx responses fail the job with
+the server's message: there is no local fallback. Settings' Test connection calls
+`GET {base}/v1/models`. Imports (`useTranscriptionModels` without `includeRemote`)
+and live ASR do not use it. Coverage: `remote_asr` unit tests (URL, WAV header,
+`verbose_json` mapping) and loopback-server tests for the multipart fields,
+translate endpoint, non-2xx and unreachable errors. The ignored
+`real_server_transcribes_wav` test hits a real server (`REMOTE_ASR_URL`,
+`REMOTE_ASR_WAV`, 16 kHz WAV).
+
 ## 4. Optional download ownership and UI synchronization
 
 ### October integration interfaces
