@@ -54,6 +54,15 @@ const DEFAULT_REMOTE_CONFIG: RemoteAsrConfig = {
     baseUrl: 'http://192.168.0.15:8000',
     model: 'Systran/faster-whisper-large-v3',
     apiKey: null,
+    prompt: null,
+};
+
+// Mirrors remote_asr::MAX_PROMPT_UNITS: non-ASCII counts 4 (denser tokens).
+const REMOTE_PROMPT_BUDGET = 500;
+const promptUnits = (text: string) => {
+    let units = 0;
+    for (const char of text.trim()) units += char.charCodeAt(0) < 128 ? 1 : 4;
+    return units;
 };
 
 type RemoteStatus = { kind: 'idle' | 'busy' | 'ok' | 'error'; message?: string };
@@ -78,6 +87,7 @@ export function TranscriptSettings({ transcriptModelConfig, setTranscriptModelCo
     const [realTimeTranscription, setRealTimeTranscription] = useState(false);
     const [remoteConfig, setRemoteConfig] = useState<RemoteAsrConfig>(DEFAULT_REMOTE_CONFIG);
     const [remoteStatus, setRemoteStatus] = useState<RemoteStatus>({ kind: 'idle' });
+    const remotePromptUnits = promptUnits(remoteConfig.prompt ?? '');
     // Labs speech options that are on are named on the engine they change.
     const { labs } = useLabs();
     const vocabularyRevisionRef = useRef(0);
@@ -270,6 +280,7 @@ export function TranscriptSettings({ transcriptModelConfig, setTranscriptModelCo
                 baseUrl: remoteConfig.baseUrl,
                 model: remoteConfig.model,
                 apiKey: remoteConfig.apiKey || null,
+                prompt: remoteConfig.prompt || null,
             });
             setRemoteConfig(saved);
             if (postCallConfig.provider === 'remote') setPostCallConfig({ provider: 'remote', model: saved.model });
@@ -741,6 +752,25 @@ export function TranscriptSettings({ transcriptModelConfig, setTranscriptModelCo
                                 onChange={(event) => updateRemoteField('apiKey', event.target.value)}
                                 autoComplete="off"
                             />
+                        </div>
+                        <div className="space-y-1.5 sm:col-span-2">
+                            <div className="flex items-baseline justify-between gap-2">
+                                <Label htmlFor="remote-asr-prompt" className="text-xs">Vocabulary prompt (optional)</Label>
+                                <span className={`text-xs tabular-nums ${remotePromptUnits > REMOTE_PROMPT_BUDGET ? 'text-af-danger' : 'text-[var(--af-text-3)]'}`}>
+                                    {remotePromptUnits} / {REMOTE_PROMPT_BUDGET}
+                                </span>
+                            </div>
+                            <Textarea
+                                id="remote-asr-prompt"
+                                value={remoteConfig.prompt ?? ''}
+                                onChange={(event) => updateRemoteField('prompt', event.target.value)}
+                                placeholder="Names, jargon, product terms — e.g. Miteng, ProGBAT, Akram"
+                                rows={3}
+                            />
+                            <p className="text-xs text-[var(--af-text-3)]">
+                                Sent as Whisper's prompt after the meeting/global vocabulary. Whisper reads only ~224 tokens, so the
+                                combined text is cut at the last whole term past {REMOTE_PROMPT_BUDGET} characters (non-Latin characters count 4).
+                            </p>
                         </div>
                         <div className="flex flex-wrap items-center gap-2 sm:col-span-2">
                             <Button type="button" size="sm" variant="outline" disabled={remoteStatus.kind === 'busy'} onClick={() => void testRemoteConnection()}>

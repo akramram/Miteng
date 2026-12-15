@@ -39,6 +39,10 @@ pub struct RemoteAsrConfig {
     pub base_url: String,
     pub model: String,
     pub api_key: Option<String>,
+    /// Names/jargon sent as Whisper `prompt`, already cut to
+    /// `remote_asr::MAX_PROMPT_CHARS` on save.
+    #[serde(default)]
+    pub prompt: Option<String>,
 }
 
 pub struct SettingsRepository;
@@ -291,12 +295,12 @@ impl SettingsRepository {
     pub async fn get_remote_asr_config(
         pool: &SqlitePool,
     ) -> std::result::Result<RemoteAsrConfig, sqlx::Error> {
-        let row: Option<(Option<String>, Option<String>, Option<String>)> = sqlx::query_as(
-            "SELECT remoteAsrBaseUrl, remoteAsrModel, remoteAsrApiKey FROM transcript_settings WHERE id = '1'",
+        let row: Option<(Option<String>, Option<String>, Option<String>, Option<String>)> = sqlx::query_as(
+            "SELECT remoteAsrBaseUrl, remoteAsrModel, remoteAsrApiKey, remoteAsrPrompt FROM transcript_settings WHERE id = '1'",
         )
         .fetch_optional(pool)
         .await?;
-        let (base_url, model, api_key) = row.unwrap_or_default();
+        let (base_url, model, api_key, prompt) = row.unwrap_or_default();
         let non_empty = |value: Option<String>| value.filter(|v| !v.trim().is_empty());
         Ok(RemoteAsrConfig {
             base_url: non_empty(base_url)
@@ -304,6 +308,7 @@ impl SettingsRepository {
             model: non_empty(model)
                 .unwrap_or_else(|| crate::audio::remote_asr::DEFAULT_MODEL.to_string()),
             api_key: non_empty(api_key),
+            prompt: non_empty(prompt),
         })
     }
 
@@ -315,12 +320,13 @@ impl SettingsRepository {
     ) -> std::result::Result<(), sqlx::Error> {
         sqlx::query(
             r#"
-            INSERT INTO transcript_settings (id, provider, model, remoteAsrBaseUrl, remoteAsrModel, remoteAsrApiKey)
-            VALUES ('1', 'parakeet', $1, $2, $3, $4)
+            INSERT INTO transcript_settings (id, provider, model, remoteAsrBaseUrl, remoteAsrModel, remoteAsrApiKey, remoteAsrPrompt)
+            VALUES ('1', 'parakeet', $1, $2, $3, $4, $5)
             ON CONFLICT(id) DO UPDATE SET
                 remoteAsrBaseUrl = excluded.remoteAsrBaseUrl,
                 remoteAsrModel = excluded.remoteAsrModel,
                 remoteAsrApiKey = excluded.remoteAsrApiKey,
+                remoteAsrPrompt = excluded.remoteAsrPrompt,
                 postCallModel = CASE WHEN postCallProvider = 'remote'
                     THEN excluded.remoteAsrModel ELSE postCallModel END
             "#,
@@ -329,6 +335,7 @@ impl SettingsRepository {
         .bind(&config.base_url)
         .bind(&config.model)
         .bind(config.api_key.as_deref().filter(|key| !key.trim().is_empty()))
+        .bind(config.prompt.as_deref().filter(|prompt| !prompt.trim().is_empty()))
         .execute(pool)
         .await?;
         Ok(())

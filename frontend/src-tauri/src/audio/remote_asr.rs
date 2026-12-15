@@ -15,6 +15,45 @@ pub const DEFAULT_MODEL: &str = "Systran/faster-whisper-large-v3";
 
 const SAMPLE_RATE: u32 = 16_000;
 
+/// Budget for the `prompt` field. Whisper reads at most 224 prompt tokens and
+/// servers drop the *start* of a longer prompt (faster-whisper keeps the last
+/// 223), so the prompt is cut here instead, front first. Measured with the
+/// large-v3 tokenizer: Latin names/jargon ~2.7 chars/token, CJK ~0.6; counting
+/// a non-ASCII char as 4 units keeps a full budget near ~190 tokens.
+pub const MAX_PROMPT_UNITS: usize = 500;
+
+/// Trims `text` to `MAX_PROMPT_UNITS`, ending at the last whole term
+/// (`,` `;` or whitespace) when the budget is exceeded.
+pub fn fit_prompt(text: &str) -> Option<String> {
+    let text = text.trim();
+    let mut units = 0;
+    let cut = text.char_indices().find_map(|(index, c)| {
+        units += if c.is_ascii() { 1 } else { 4 };
+        (units > MAX_PROMPT_UNITS).then_some(index)
+    });
+    let is_separator = |c: char| c == ',' || c == ';' || c.is_whitespace();
+    let fitted = match cut {
+        None => text,
+        Some(cut) if text[cut..].starts_with(is_separator) => &text[..cut],
+        Some(cut) => &text[..text[..cut].rfind(is_separator).filter(|&i| i > 0).unwrap_or(cut)],
+    };
+    let fitted = fitted.trim_end_matches(is_separator);
+    (!fitted.is_empty()).then(|| fitted.to_string())
+}
+
+/// The effective meeting/global vocabulary goes first: it is specific to this
+/// call and must survive the cut; the saved settings prompt fills the rest.
+fn request_prompt(vocabulary: Option<&str>, settings_prompt: Option<&str>) -> Option<String> {
+    let joined = [vocabulary, settings_prompt]
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n");
+    fit_prompt(&joined)
+}
+
 /// Trims whitespace and trailing `/` or `/v1`, so both `http://host:8000` and
 /// `http://host:8000/v1/` address the same endpoints.
 pub fn normalize_base_url(raw: &str) -> Result<String> {
@@ -127,13 +166,15 @@ async fn read_success(base_url: &str, response: reqwest::Response) -> Result<Str
 
 /// Transcribes one packed call. `"auto-translate"` uses the translations
 /// endpoint (English output), matching the local Whisper language contract;
-/// `"auto"`/`None` lets the server detect the language.
+/// `"auto"`/`None` lets the server detect the language. Temperature is pinned
+/// to 0 (greedy/beam decoding without sampling fallback) for repeatable
+/// post-call output.
 pub async fn transcribe(
     client: &reqwest::Client,
     config: &RemoteAsrConfig,
     samples: &[f32],
     language: Option<&str>,
-    prompt: Option<&str>,
+    vocabulary: Option<&str>,
 ) -> Result<Vec<(f64, f64, String)>> {
     let translate = language == Some("auto-translate");
     let url = format!(
@@ -147,12 +188,13 @@ pub async fn transcribe(
     let mut form = reqwest::multipart::Form::new()
         .part("file", file)
         .text("model", config.model.clone())
-        .text("response_format", "verbose_json");
+        .text("response_format", "verbose_json")
+        .text("temperature", "0");
     if let Some(language) = language.filter(|l| !translate && !l.is_empty() && *l != "auto") {
         form = form.text("language", language.to_string());
     }
-    if let Some(prompt) = prompt.map(str::trim).filter(|p| !p.is_empty()) {
-        form = form.text("prompt", prompt.to_string());
+    if let Some(prompt) = request_prompt(vocabulary, config.prompt.as_deref()) {
+        form = form.text("prompt", prompt);
     }
     let mut request = client.post(&url).multipart(form);
     if let Some(key) = config.api_key.as_deref() {
@@ -204,6 +246,7 @@ pub async fn api_save_remote_asr_config(
     base_url: String,
     model: String,
     api_key: Option<String>,
+    prompt: Option<String>,
 ) -> Result<RemoteAsrConfig, String> {
     let model = model.trim();
     if model.is_empty() {
@@ -213,6 +256,7 @@ pub async fn api_save_remote_asr_config(
         base_url: normalize_base_url(&base_url).map_err(|e| e.to_string())?,
         model: model.to_string(),
         api_key: api_key.map(|k| k.trim().to_string()).filter(|k| !k.is_empty()),
+        prompt: prompt.as_deref().and_then(fit_prompt),
     };
     SettingsRepository::save_remote_asr_config(state.db_manager.pool(), &config)
         .await
@@ -314,7 +358,44 @@ mod tests {
     }
 
     fn config(base_url: String) -> RemoteAsrConfig {
-        RemoteAsrConfig { base_url, model: DEFAULT_MODEL.to_string(), api_key: Some("secret".to_string()) }
+        RemoteAsrConfig {
+            base_url,
+            model: DEFAULT_MODEL.to_string(),
+            api_key: Some("secret".to_string()),
+            prompt: Some("Akram, ProGBAT".to_string()),
+        }
+    }
+
+    #[test]
+    fn prompt_is_cut_at_a_whole_term_within_budget() {
+        assert_eq!(fit_prompt("  Miteng, speaches  "), Some("Miteng, speaches".to_string()));
+        assert_eq!(fit_prompt(" \n "), None);
+
+        let terms = (0..200).map(|i| format!("term{i}")).collect::<Vec<_>>().join(", ");
+        let fitted = fit_prompt(&terms).unwrap();
+        assert!(fitted.len() <= MAX_PROMPT_UNITS, "{}", fitted.len());
+        assert!(terms.starts_with(&fitted), "keeps the front");
+        let last = fitted.rsplit(", ").next().unwrap();
+        assert!(terms.split(", ").any(|t| t == last), "ends on a whole term: {last}");
+
+        // A cut landing exactly on a separator keeps the term before it.
+        let exact = format!("{}, tail", "a".repeat(MAX_PROMPT_UNITS));
+        assert_eq!(fit_prompt(&exact).unwrap(), "a".repeat(MAX_PROMPT_UNITS));
+        // One oversized term falls back to a character cut.
+        assert_eq!(fit_prompt(&"b".repeat(MAX_PROMPT_UNITS + 50)).unwrap().len(), MAX_PROMPT_UNITS);
+        // Non-ASCII counts 4 units per char (CJK tokenizes far denser).
+        assert_eq!(fit_prompt(&"会".repeat(200)).unwrap().chars().count(), MAX_PROMPT_UNITS / 4);
+    }
+
+    #[test]
+    fn meeting_vocabulary_precedes_settings_prompt_and_survives_the_cut() {
+        assert_eq!(request_prompt(Some("Miteng"), Some("Akram")), Some("Miteng\nAkram".to_string()));
+        assert_eq!(request_prompt(None, Some(" Akram ")), Some("Akram".to_string()));
+        assert_eq!(request_prompt(Some(" "), None), None);
+        let long_settings = "jargon ".repeat(200);
+        let prompt = request_prompt(Some("Miteng, speaches"), Some(&long_settings)).unwrap();
+        assert!(prompt.starts_with("Miteng, speaches\njargon"));
+        assert!(prompt.len() <= MAX_PROMPT_UNITS);
     }
 
     #[tokio::test]
@@ -337,7 +418,8 @@ mod tests {
         assert!(request.contains(&format!("name=\"model\"\r\n\r\n{}", DEFAULT_MODEL)));
         assert!(request.contains("name=\"response_format\"\r\n\r\nverbose_json"));
         assert!(request.contains("name=\"language\"\r\n\r\nid"));
-        assert!(request.contains("name=\"prompt\"\r\n\r\nMiteng"));
+        assert!(request.contains("name=\"temperature\"\r\n\r\n0\r\n"));
+        assert!(request.contains("name=\"prompt\"\r\n\r\nMiteng\nAkram, ProGBAT\r\n"));
         assert!(request.contains("filename=\"audio.wav\""));
         assert!(request.contains("RIFF"));
     }
@@ -345,13 +427,15 @@ mod tests {
     #[tokio::test]
     async fn auto_language_is_omitted_and_translate_uses_translations() {
         let (base, server) = serve_once("200 OK", r#"{"text":""}"#).await;
-        transcribe(&client().unwrap(), &config(base), &[0.0; 1600], Some("auto-translate"), None)
+        let config = RemoteAsrConfig { prompt: None, ..config(base) };
+        transcribe(&client().unwrap(), &config, &[0.0; 1600], Some("auto-translate"), None)
             .await
             .unwrap();
         let request = server.await.unwrap();
         assert!(request.starts_with("POST /v1/audio/translations "));
         assert!(!request.contains("name=\"language\""));
         assert!(!request.contains("name=\"prompt\""));
+        assert!(request.contains("name=\"temperature\"\r\n\r\n0\r\n"));
     }
 
     #[tokio::test]
@@ -375,7 +459,8 @@ mod tests {
     }
 
     /// Real-server check, ignored by default: `REMOTE_ASR_URL=http://host:8000
-    /// REMOTE_ASR_WAV=probe.wav cargo test --lib remote_asr -- --ignored`.
+    /// REMOTE_ASR_WAV=probe.wav [REMOTE_ASR_LANGUAGE=id] [REMOTE_ASR_PROMPT=...]
+    /// cargo test --lib remote_asr -- --ignored --nocapture`.
     /// The WAV must be 16 kHz; its text is printed, not asserted.
     #[tokio::test]
     #[ignore]
@@ -386,8 +471,14 @@ mod tests {
         assert_eq!(rate, SAMPLE_RATE);
         let models = list_models(&base_url, None).await.unwrap();
         println!("models: {models:?}");
-        let config = RemoteAsrConfig { base_url, model: DEFAULT_MODEL.to_string(), api_key: None };
-        let pieces = transcribe(&client().unwrap(), &config, &samples, Some("en"), Some("Miteng"))
+        let language = std::env::var("REMOTE_ASR_LANGUAGE").unwrap_or_else(|_| "en".to_string());
+        let config = RemoteAsrConfig {
+            base_url,
+            model: DEFAULT_MODEL.to_string(),
+            api_key: None,
+            prompt: std::env::var("REMOTE_ASR_PROMPT").ok(),
+        };
+        let pieces = transcribe(&client().unwrap(), &config, &samples, Some(&language), Some("Miteng"))
             .await
             .unwrap();
         println!("pieces: {pieces:?}");
