@@ -9,7 +9,7 @@ export interface RawModelInfo {
 }
 
 export interface ModelOption {
-  provider: 'whisper' | 'parakeet';
+  provider: 'whisper' | 'parakeet' | 'remote';
   name: string;
   displayName: string;
   size_mb: number;
@@ -20,6 +20,12 @@ interface TranscriptModelConfig {
   model?: string;
 }
 
+export interface RemoteAsrConfig {
+  baseUrl: string;
+  model: string;
+  apiKey: string | null;
+}
+
 /**
  * Custom hook for fetching and managing transcription models (Whisper and Parakeet).
  *
@@ -27,9 +33,14 @@ interface TranscriptModelConfig {
  * in ImportAudioDialog and RetranscribeDialog components.
  *
  * @param transcriptModelConfig - User's saved model configuration from context
+ * @param includeRemote - Adds the configured OpenAI-compatible server; only
+ *   retranscription supports it, so imports leave it off.
  * @returns Object containing available models, selected model key, loading state, and fetch function
  */
-export function useTranscriptionModels(transcriptModelConfig: TranscriptModelConfig | undefined) {
+export function useTranscriptionModels(
+  transcriptModelConfig: TranscriptModelConfig | undefined,
+  includeRemote = false,
+) {
   const [availableModels, setAvailableModels] = useState<ModelOption[]>([]);
   const [hasWhisperModel, setHasWhisperModel] = useState(false);
   const [hasParakeetModel, setHasParakeetModel] = useState(false);
@@ -84,6 +95,20 @@ export function useTranscriptionModels(transcriptModelConfig: TranscriptModelCon
       setHasParakeetModel(false);
     }
 
+    if (includeRemote) {
+      try {
+        const remote = await invoke<RemoteAsrConfig>('api_get_remote_asr_config');
+        allModels.push({
+          provider: 'remote',
+          name: remote.model,
+          displayName: `🌐 Remote (OpenAI-compatible): ${remote.model}`,
+          size_mb: 0,
+        });
+      } catch (err) {
+        console.error('Failed to load remote transcription settings:', err);
+      }
+    }
+
     setAvailableModels(allModels);
 
     // Set default model based on user's saved configuration
@@ -96,7 +121,8 @@ export function useTranscriptionModels(transcriptModelConfig: TranscriptModelCon
     const configuredMatch = allModels.find(
       (m) =>
         ((configuredProvider === 'localWhisper' || configuredProvider === 'whisper') && m.provider === 'whisper' && m.name === configuredModel) ||
-        (configuredProvider === 'parakeet' && m.provider === 'parakeet' && m.name === configuredModel)
+        (configuredProvider === 'parakeet' && m.provider === 'parakeet' && m.name === configuredModel) ||
+        (configuredProvider === 'remote' && m.provider === 'remote' && m.name === configuredModel)
     );
     const normalizedProvider = configuredProvider === 'localWhisper' ? 'whisper' : configuredProvider;
     const configuredProviderMatch = allModels.find((model) => model.provider === normalizedProvider);
@@ -116,7 +142,7 @@ export function useTranscriptionModels(transcriptModelConfig: TranscriptModelCon
     }
 
     setLoadingModels(false);
-  }, [transcriptModelConfig]);
+  }, [transcriptModelConfig, includeRemote]);
 
   // Reset user selection tracking (call when dialog opens fresh)
   const resetSelection = useCallback(() => {

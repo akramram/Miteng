@@ -976,6 +976,9 @@ pub fn run() {
             audio::retranscription::start_retranscription_command,
             audio::retranscription::cancel_retranscription_command,
             audio::retranscription::is_retranscription_in_progress_command,
+            audio::remote_asr::api_get_remote_asr_config,
+            audio::remote_asr::api_save_remote_asr_config,
+            audio::remote_asr::remote_asr_test_connection,
             // Trimming a finished recording
             audio::trim::api_get_meeting_trim,
             audio::trim::api_preview_meeting_trim,

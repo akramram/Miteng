@@ -49,12 +49,12 @@ interface RetranscriptionError {
 }
 
 interface ModelChoice {
-  provider: 'whisper' | 'parakeet';
+  provider: 'whisper' | 'parakeet' | 'remote';
   name: string;
 }
 
 interface PostCallTranscriptConfig {
-  provider: 'live' | 'whisper' | 'parakeet';
+  provider: 'live' | 'whisper' | 'parakeet' | 'remote';
   model: string;
 }
 
@@ -292,10 +292,14 @@ export function PostCallProcessingWorker({
     const postCallConfig = await invoke<PostCallTranscriptConfig>('api_get_post_call_transcript_config')
       .catch(() => ({ provider: 'live' as const, model: '' }));
     const useLiveDefault = postCallConfig.provider === 'live';
-    const model = await resolveEnhancementModel(
-      useLiveDefault ? transcriptModelConfig?.provider : postCallConfig.provider,
-      useLiveDefault ? transcriptModelConfig?.model : postCallConfig.model,
-    );
+    // The remote server needs no downloaded model; native code reports an
+    // unreachable server instead of falling back to a local one.
+    const model: ModelChoice = postCallConfig.provider === 'remote'
+      ? { provider: 'remote', name: postCallConfig.model }
+      : await resolveEnhancementModel(
+        useLiveDefault ? transcriptModelConfig?.provider : postCallConfig.provider,
+        useLiveDefault ? transcriptModelConfig?.model : postCallConfig.model,
+      );
     await runRetranscription({
       meetingId,
       meetingFolderPath,
