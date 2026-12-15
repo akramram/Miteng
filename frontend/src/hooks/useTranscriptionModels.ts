@@ -24,6 +24,8 @@ export interface RemoteAsrConfig {
   baseUrl: string;
   model: string;
   apiKey: string | null;
+  /** Vocabulary prompt (names, jargon); trimmed natively to the Whisper budget. */
+  prompt: string | null;
 }
 
 /**
