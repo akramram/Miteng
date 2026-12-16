@@ -1030,6 +1030,21 @@ function handle(cmd: string, args: Args): unknown {
       if (row) row.speaker = args.to || 'Speaker 1';
       return { speaker: args.to || 'Speaker 1', count: row ? 1 : 0, removedName: !args.to };
     }
+    case 'reassign_transcript_speaker_onward': {
+      const rows = transcripts(args.meetingId);
+      const startIndex = rows.findIndex((entry) => entry.id === args.transcriptId);
+      const target = args.to || 'Speaker 1';
+      let count = 0;
+      if (startIndex >= 0) {
+        for (let i = startIndex; i < rows.length; i++) {
+          if (rows[i].speaker === args.from) {
+            rows[i].speaker = target;
+            count += 1;
+          }
+        }
+      }
+      return { speaker: target, count, removedName: !args.to };
+    }
 
     // ---- Action items ----------------------------------------------------
     case 'api_list_action_items': {

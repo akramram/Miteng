@@ -1003,6 +1003,95 @@ impl PeopleRepository {
         })
     }
 
+    /// Move `transcript_id` and every subsequent transcript line in `meeting_id`
+    /// that carries `selected` to `to`, leaving earlier lines untouched.
+    pub(crate) async fn reassign_transcript_speaker_onward(
+        pool: &SqlitePool,
+        meeting_id: &str,
+        transcript_id: &str,
+        component: Option<&str>,
+        to: &str,
+    ) -> Result<SpeakerRenameOutcome, sqlx::Error> {
+        let to = to.trim();
+        let mut tx = pool.begin().await?;
+        let current: Option<String> = sqlx::query_scalar(
+            "SELECT speaker FROM transcripts WHERE id = ? AND meeting_id = ?",
+        )
+        .bind(transcript_id)
+        .bind(meeting_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some(from) = current else {
+            return Err(sqlx::Error::RowNotFound);
+        };
+        let parts = speaker_components(&from);
+        let selected = component.unwrap_or(&from).trim();
+        if !parts.contains(&selected) || speaker_components(selected).len() != 1 {
+            return Err(sqlx::Error::Protocol("Choose one speaker inside the combined label".into()));
+        }
+        if !to.is_empty() && speaker_components(to).len() != 1 {
+            return Err(sqlx::Error::Protocol("Choose a single replacement speaker".into()));
+        }
+        let removed_name = to.is_empty();
+        let resolved_to = if removed_name {
+            next_available_speaker_label(&mut tx, meeting_id).await?
+        } else {
+            to.to_string()
+        };
+
+        let ordered: Vec<(String, Option<String>)> = sqlx::query_as(
+            "SELECT id, speaker FROM transcripts WHERE meeting_id = ? \
+             ORDER BY COALESCE(audio_start_time, 0) ASC, rowid ASC",
+        )
+        .bind(meeting_id)
+        .fetch_all(&mut *tx)
+        .await?;
+        let Some(start_idx) = ordered.iter().position(|(id, _)| id == transcript_id) else {
+            return Err(sqlx::Error::RowNotFound);
+        };
+
+        let mut updated_count = 0u64;
+        for (id, label_opt) in &ordered[start_idx..] {
+            let Some(label) = label_opt else {
+                continue;
+            };
+            if !speaker_components(label).contains(&selected) {
+                continue;
+            }
+            let updated = replace_speaker_component(label, selected, &resolved_to);
+            let res = sqlx::query("UPDATE transcripts SET speaker = ? WHERE id = ? AND meeting_id = ?")
+                .bind(&updated)
+                .bind(id)
+                .bind(meeting_id)
+                .execute(&mut *tx)
+                .await?;
+            updated_count += res.rows_affected();
+        }
+
+        let remaining: Vec<String> = sqlx::query_scalar(
+            "SELECT speaker FROM transcripts WHERE meeting_id = ? AND speaker IS NOT NULL",
+        )
+        .bind(meeting_id)
+        .fetch_all(&mut *tx)
+        .await?;
+        if !remaining.iter().any(|label| speaker_components(label).contains(&selected)) {
+            sqlx::query("DELETE FROM person_speakers WHERE meeting_id = ? AND speaker_label = ?")
+                .bind(meeting_id)
+                .bind(selected)
+                .execute(&mut *tx)
+                .await?;
+        }
+        if is_person_name(&resolved_to) {
+            ensure_label_identity(&mut tx, meeting_id, &resolved_to).await?;
+        }
+        tx.commit().await?;
+        Ok(SpeakerRenameOutcome {
+            count: updated_count,
+            speaker: resolved_to,
+            removed_name,
+        })
+    }
+
     /// Moves this meeting's link from label `from` to label `to`. A person name
     /// joins the contact with that name, or adds one. The contact that `from`
     /// pointed at is never renamed or deleted: it keeps its details and its
@@ -1748,6 +1837,48 @@ mod tests {
             "SELECT id, transcript, audio_start_time, source_type FROM transcripts ORDER BY id"
         ).fetch_all(&pool).await.unwrap();
         assert_eq!(before, after);
+    }
+
+    #[tokio::test]
+    async fn reassign_onward_splits_and_switches_back_without_touching_earlier_lines() {
+        let pool = sqlx::SqlitePool::connect(":memory:").await.unwrap();
+        sqlx::raw_sql(
+            "CREATE TABLE people (id TEXT PRIMARY KEY, display_name TEXT NOT NULL, normalized_name TEXT NOT NULL UNIQUE, notes TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, is_manual INTEGER NOT NULL DEFAULT 0);
+             CREATE TABLE person_speakers (person_id TEXT NOT NULL, meeting_id TEXT NOT NULL, speaker_label TEXT NOT NULL, UNIQUE(meeting_id, speaker_label));
+             CREATE TABLE transcripts (id TEXT PRIMARY KEY, meeting_id TEXT NOT NULL, speaker TEXT, transcript TEXT, audio_start_time REAL, source_type TEXT);
+             INSERT INTO transcripts VALUES
+             ('t1', 'm1', 'Mas Rona (Telkom)', 'opening', 1.0, 'system'),
+             ('t2', 'm1', 'You', 'my question', 2.0, 'mic'),
+             ('t3', 'm1', 'Mas Rona (Telkom)', 'midway dena 1', 3.0, 'system'),
+             ('t4', 'm1', 'Mas Rona (Telkom)', 'midway dena 2', 4.0, 'system'),
+             ('t5', 'm1', 'Mas Rona (Telkom)', 'later rona 1', 5.0, 'system'),
+             ('t6', 'm1', 'Mas Rona (Telkom)', 'later rona 2', 6.0, 'system');"
+        ).execute(&pool).await.unwrap();
+
+        let label = |id: &'static str| {
+            let pool = pool.clone();
+            async move { sqlx::query_scalar::<_, String>("SELECT speaker FROM transcripts WHERE id = ?").bind(id).fetch_one(&pool).await.unwrap() }
+        };
+
+        // Midway at t3: Mas Rona -> Mas Dena from here onward
+        let mid = PeopleRepository::reassign_transcript_speaker_onward(&pool, "m1", "t3", Some("Mas Rona (Telkom)"), "Mas Dena (Telkom)").await.unwrap();
+        assert_eq!(mid.count, 4);
+        assert_eq!(label("t1").await, "Mas Rona (Telkom)");
+        assert_eq!(label("t2").await, "You");
+        assert_eq!(label("t3").await, "Mas Dena (Telkom)");
+        assert_eq!(label("t4").await, "Mas Dena (Telkom)");
+        assert_eq!(label("t5").await, "Mas Dena (Telkom)");
+        assert_eq!(label("t6").await, "Mas Dena (Telkom)");
+
+        // Later at t5: Mas Dena -> Mas Rona from here onward
+        let later = PeopleRepository::reassign_transcript_speaker_onward(&pool, "m1", "t5", Some("Mas Dena (Telkom)"), "Mas Rona (Telkom)").await.unwrap();
+        assert_eq!(later.count, 2);
+        assert_eq!(label("t1").await, "Mas Rona (Telkom)");
+        assert_eq!(label("t2").await, "You");
+        assert_eq!(label("t3").await, "Mas Dena (Telkom)");
+        assert_eq!(label("t4").await, "Mas Dena (Telkom)");
+        assert_eq!(label("t5").await, "Mas Rona (Telkom)");
+        assert_eq!(label("t6").await, "Mas Rona (Telkom)");
     }
 
     #[test]

@@ -778,6 +778,32 @@ pub async fn reassign_transcript_speaker(
     })
 }
 
+/// Move `transcript_id` and every subsequent line from the same speaker to `to`.
+#[tauri::command]
+pub async fn reassign_transcript_speaker_onward(
+    state: tauri::State<'_, crate::state::AppState>,
+    meeting_id: String,
+    transcript_id: String,
+    to: String,
+    from: Option<String>,
+) -> Result<MeetingSpeakerRenameResult, String> {
+    let _operation_guard = operation_guard().await;
+    let outcome = crate::database::repositories::person::PeopleRepository::reassign_transcript_speaker_onward(
+        state.db_manager.pool(),
+        &meeting_id,
+        &transcript_id,
+        from.as_deref(),
+        &to,
+    )
+    .await
+    .map_err(|e| format!("Failed to update lines from here onward: {}", e))?;
+    Ok(MeetingSpeakerRenameResult {
+        speaker: outcome.speaker,
+        count: outcome.count,
+        removed_name: outcome.removed_name,
+    })
+}
+
 /// Run diarization on a recording and return speaker-labeled time segments.
 #[tauri::command]
 pub async fn diarize_recording(

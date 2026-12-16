@@ -50,6 +50,7 @@ export function LiveSession({
     detectedSpeakers,
     renameSpeaker,
     reassignSegment,
+    reassignSpeakerFromSegment,
     mergeSpeakers,
     copyTranscript,
     meetingTitle,
@@ -313,6 +314,7 @@ export function LiveSession({
         onRenameLive={(from, to, scope) => {
           const target = to.trim() || genericLabel();
           if (scope === 'line' && identity?.transcriptId) reassignSegment(identity.transcriptId, replaceSpeakerComponent(identity.speaker, from, target));
+          else if (scope === 'onward' && identity?.transcriptId) reassignSpeakerFromSegment(identity.transcriptId, from, target);
           else renameSpeaker(from, target);
         }}
         onMerge={(source, target) => mergeSpeakers(source, target)}

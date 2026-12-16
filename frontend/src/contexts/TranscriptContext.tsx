@@ -9,7 +9,7 @@ import { transcriptService } from '@/services/transcriptService';
 import { recordingService } from '@/services/recordingService';
 import { indexedDBService } from '@/services/indexedDBService';
 import { isUserSpeaker, speakerColorIndexMap, speakerKey } from '@/utils/speakerUtils';
-import { activeSpeakerMeeting, editedSpeaker, persistSpeakerRename, persistTurnSpeaker } from '@/lib/live-speaker-edits';
+import { activeSpeakerMeeting, editedSpeaker, persistSpeakerFromHere, persistSpeakerRename, persistTurnSpeaker } from '@/lib/live-speaker-edits';
 
 interface TranscriptContextType {
   transcripts: Transcript[];
@@ -26,6 +26,7 @@ interface TranscriptContextType {
   speakerMap: Record<string, string>;
   renameSpeaker: (oldName: string, newName: string) => void;
   reassignSegment: (segmentId: string, newSpeaker: string) => void;
+  reassignSpeakerFromSegment: (segmentId: string, fromSpeaker: string, newSpeaker: string) => void;
   mergeSpeakers: (sourceSpeaker: string, targetSpeaker: string) => void;
 }
 
@@ -526,6 +527,35 @@ export function TranscriptProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
+  const reassignSpeakerFromSegment = useCallback((segmentId: string, fromSpeaker: string, newSpeaker: string) => {
+    const trimmedFrom = fromSpeaker.trim();
+    const trimmedTo = newSpeaker.trim();
+    if (!segmentId || !trimmedFrom || !trimmedTo || trimmedFrom === trimmedTo) return;
+    let fromSequence: number;
+    try {
+      const id = activeSpeakerMeeting();
+      const turn = transcriptsRef.current.find(t => t.id === segmentId);
+      if (!id || turn?.sequence_id === undefined) throw new Error('No active transcript');
+      fromSequence = turn.sequence_id;
+      persistSpeakerFromHere(id, fromSequence, trimmedFrom, trimmedTo);
+    } catch { toast.error('Could not save speaker assignment. Please retry.'); return; }
+
+    const relabelFromHere = (t: Transcript) =>
+      t.speaker && t.sequence_id !== undefined && t.sequence_id >= fromSequence
+        ? { ...t, speaker: replaceSpeakerComponent(t.speaker, trimmedFrom, trimmedTo) }
+        : t;
+
+    transcriptsRef.current = transcriptsRef.current.map(relabelFromHere);
+    setTranscripts((prev) => prev.map(relabelFromHere));
+    if (transcriptBufferRef.current) {
+      for (const [seqId, t] of transcriptBufferRef.current.entries()) {
+        if (t.speaker && seqId >= fromSequence) {
+          transcriptBufferRef.current.set(seqId, { ...t, speaker: replaceSpeakerComponent(t.speaker, trimmedFrom, trimmedTo) });
+        }
+      }
+    }
+  }, []);
+
   // Merge speakers across active session
   const mergeSpeakers = useCallback((sourceSpeaker: string, targetSpeaker: string) => {
     const trimmedSource = sourceSpeaker.trim();
@@ -637,6 +667,7 @@ export function TranscriptProvider({ children }: { children: ReactNode }) {
     speakerMap,
     renameSpeaker,
     reassignSegment,
+    reassignSpeakerFromSegment,
     mergeSpeakers,
   };
 

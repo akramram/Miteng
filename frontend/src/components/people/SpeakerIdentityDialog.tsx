@@ -27,19 +27,21 @@ export interface SpeakerRenameResult {
   removedName: boolean;
 }
 
+export type SpeakerRenameScope = 'all' | 'onward' | 'line';
+
 export interface SpeakerIdentityDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   /** The label being identified, e.g. "Speaker 2". */
   speaker: string | null;
-  /** Set when opened from one line; offers "just this line". */
+  /** Set when opened from one line; offers "From here onward" and "Just this line". */
   transcriptId?: string | null;
   /** Saved meeting. Without it the change applies to the live recording. */
   meetingId?: string;
-  /** Other speaker labels in this meeting, offered for merging. */
+  /** Other speaker labels in this meeting, offered for merging or switching. */
   speakers?: string[];
   onRenamed?: (rename: SpeakerRenameResult) => Promise<void> | void;
-  onRenameLive?: (from: string, to: string, scope: 'all' | 'line') => Promise<void> | void;
+  onRenameLive?: (from: string, to: string, scope: SpeakerRenameScope) => Promise<void> | void;
   onMerge?: (source: string, target: string) => Promise<void> | void;
   /** Colour slot of a speaker in this meeting. */
   colorIndexOf?: (speaker: string) => number | undefined;
@@ -62,7 +64,7 @@ export function SpeakerIdentityDialog({
   const { people } = useWorkspace();
   const userName = useUserName();
   const [query, setQuery] = useState('');
-  const [scope, setScope] = useState<'all' | 'line'>('all');
+  const [scope, setScope] = useState<SpeakerRenameScope>('all');
   const [selectedSpeaker, setSelectedSpeaker] = useState('');
   const [saving, setSaving] = useState(false);
 
@@ -79,6 +81,15 @@ export function SpeakerIdentityDialog({
   const trimmed = query.trim();
   const exact = people.some((person) => person.displayName.toLowerCase() === trimmed.toLowerCase());
   const mergeTargets = useMemo(() => [...new Set(speakers.flatMap(splitSpeakerLabel))].filter((label) => label !== current), [speakers, current]);
+  const inCallTargets = useMemo(
+    () =>
+      mergeTargets.filter(
+        (label) =>
+          !isUserSpeaker(label) &&
+          !people.some((person) => person.displayName.toLowerCase() === label.toLowerCase()),
+      ),
+    [mergeTargets, people],
+  );
 
   const apply = async (target: string) => {
     if (!speaker || saving) return;
@@ -88,7 +99,14 @@ export function SpeakerIdentityDialog({
     try {
       if (!meetingId) {
         await onRenameLive?.(current, next, scope);
-        toast.success(scope === 'line' ? 'Speaker on this line changed' : `${current} is now ${next === 'You' ? displaySpeaker('You', userName) : next}`, {
+        const shown = next === 'You' ? displaySpeaker('You', userName) : next;
+        const message =
+          scope === 'line'
+            ? 'Speaker on this line changed'
+            : scope === 'onward'
+              ? `${current} is now ${shown} from this line onward`
+              : `${current} is now ${shown}`;
+        toast.success(message, {
           description: next && next !== 'You' ? 'Saved as a contact when the recording ends.' : undefined,
         });
         await onRenamed?.({ from: current, to: next, count: 0, removedName: !next });
@@ -98,7 +116,9 @@ export function SpeakerIdentityDialog({
       const result =
         scope === 'line' && transcriptId
           ? await invoke<{ speaker: string; count: number; removedName: boolean }>('reassign_transcript_speaker', { meetingId, transcriptId, from: current, to: next })
-          : await invoke<{ speaker: string; count: number; removedName: boolean }>('rename_meeting_speaker', { meetingId, from: current, to: next });
+          : scope === 'onward' && transcriptId
+            ? await invoke<{ speaker: string; count: number; removedName: boolean }>('reassign_transcript_speaker_onward', { meetingId, transcriptId, from: current, to: next })
+            : await invoke<{ speaker: string; count: number; removedName: boolean }>('rename_meeting_speaker', { meetingId, from: current, to: next });
       announceChange('people');
       if (result.removedName) {
         const kept = people.some((person) => person.displayName.toLowerCase() === current.toLowerCase());
@@ -107,7 +127,13 @@ export function SpeakerIdentityDialog({
         });
       } else {
         const shown = result.speaker === 'You' ? displaySpeaker('You', userName) : result.speaker;
-        toast.success(scope === 'line' ? `Speaker on this line is now ${shown}` : `${current} is now ${shown}`, {
+        const message =
+          scope === 'line'
+            ? `Speaker on this line is now ${shown}`
+            : scope === 'onward'
+              ? `${current} is now ${shown} from this line onward`
+              : `${current} is now ${shown}`;
+        toast.success(message, {
           description: scope === 'line' ? undefined : `${result.count} line${result.count === 1 ? '' : 's'} updated.`,
         });
       }
@@ -137,7 +163,11 @@ export function SpeakerIdentityDialog({
         <div className="space-y-1 px-5 pb-3 pt-5 pr-12">
           <DialogTitle className="flex items-center gap-2">
             <span aria-hidden className={cn('h-2.5 w-2.5 rounded-full', speakerDot(current, colorIndexOf?.(current)))} />
-            {transcriptId && scope === 'line' ? 'Who said this line?' : `Who is ${displaySpeaker(current, userName)}?`}
+            {transcriptId && scope === 'line'
+              ? 'Who said this line?'
+              : transcriptId && scope === 'onward'
+                ? `Who is ${displaySpeaker(current, userName)} from here?`
+                : `Who is ${displaySpeaker(current, userName)}?`}
           </DialogTitle>
           <DialogDescription>Pick a contact, type a new name, or merge with another voice.</DialogDescription>
         </div>
@@ -157,17 +187,21 @@ export function SpeakerIdentityDialog({
         {transcriptId && (
           <div className="px-5 pb-3">
             <div className="inline-flex w-full rounded-lg border border-af-border bg-af-panel-2 p-[3px]">
-              {(['all', 'line'] as const).map((value) => (
+              {([
+                { value: 'all', label: 'All lines' },
+                { value: 'onward', label: 'From here onward' },
+                { value: 'line', label: 'Just this line' },
+              ] as const).map((option) => (
                 <button
-                  key={value}
+                  key={option.value}
                   type="button"
-                  onClick={() => setScope(value)}
+                  onClick={() => setScope(option.value)}
                   className={cn(
-                    'h-7 flex-1 rounded-md text-xs font-medium transition-colors',
-                    scope === value ? 'bg-af-raised text-af-text shadow-sm' : 'text-af-text-3 hover:text-af-text',
+                    'h-7 flex-1 rounded-md px-2 text-xs font-medium transition-colors',
+                    scope === option.value ? 'bg-af-raised text-af-text shadow-sm' : 'text-af-text-3 hover:text-af-text',
                   )}
                 >
-                  {value === 'all' ? `Every line from ${displaySpeaker(current, userName)}` : 'Just this line'}
+                  {option.label}
                 </button>
               ))}
             </div>
@@ -195,6 +229,16 @@ export function SpeakerIdentityDialog({
                   <Avatar name={userName || 'You'} size="sm" />
                   <span className="flex-1 truncate text-af-text">This is me{userName ? ` · ${userName}` : ''}</span>
                 </CommandItem>
+              </CommandGroup>
+            )}
+            {scope !== 'all' && inCallTargets.length > 0 && (
+              <CommandGroup heading="In this call">
+                {inCallTargets.map((label) => (
+                  <CommandItem key={label} value={`call ${label}`} onSelect={() => apply(label)} disabled={saving}>
+                    <Avatar name={label} size="sm" />
+                    <span className="flex-1 truncate text-af-text">{displaySpeaker(label, userName)}</span>
+                  </CommandItem>
+                ))}
               </CommandGroup>
             )}
             {people.length > 0 && (
