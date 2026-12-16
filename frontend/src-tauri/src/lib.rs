@@ -831,6 +831,7 @@ pub fn run() {
             diarization::diarize_meeting,
             diarization::rename_meeting_speaker,
             diarization::reassign_transcript_speaker,
+            diarization::reassign_transcript_speaker_onward,
             diarization::get_diarization_engine,
             diarization::set_diarization_engine,
             diarization::diarization_get_status,
