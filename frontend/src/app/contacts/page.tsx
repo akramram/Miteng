@@ -7,9 +7,12 @@
 import { Suspense, useEffect, useMemo, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { toast } from 'sonner';
-import { ArrowUpRight, Contact, GitMerge, MoreHorizontal, Pencil, Search, Trash2, UserPlus, X } from 'lucide-react';
+import { ArrowUpRight, Contact, Fingerprint, GitMerge, MoreHorizontal, Pencil, Search, Trash2, UserPlus, X } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
+import { useLabs } from '@/hooks/useLabs';
+import { useVoiceProfiles } from '@/hooks/useVoiceProfiles';
+import { describeVoiceError, learnContactVoices, type BatchVoiceProgress } from '@/lib/voice-profiles';
 import { Avatar } from '@/components/ui/avatar';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -36,12 +39,16 @@ function ContactsInner() {
   const router = useRouter();
   const params = useSearchParams();
   const { people, peopleLoaded } = useWorkspace();
+  const { labs } = useLabs();
+  const voices = useVoiceProfiles(labs.voiceProfiles);
   const [query, setQuery] = useState('');
   const [sort, setSort] = useState<Sort>('recent');
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [editing, setEditing] = useState<ContactRow | null | 'new'>(null);
   const [merging, setMerging] = useState<string[] | null>(null);
   const [deleting, setDeleting] = useState<string[] | null>(null);
+  const [learningProgress, setLearningProgress] = useState<BatchVoiceProgress | null>(null);
+  const [learningBatch, setLearningBatch] = useState(false);
 
   // "New contact" from the command bar or home page.
   useEffect(() => {
@@ -84,6 +91,61 @@ function ContactsInner() {
     });
 
   const selecting = selected.size > 0;
+  const allShownSelected = shown.length > 0 && shown.every((person) => selected.has(person.id));
+  const someShownSelected = !allShownSelected && shown.some((person) => selected.has(person.id));
+  const learnedVoiceIds = useMemo(() => new Set((voices ?? []).map((voice) => voice.person_id)), [voices]);
+
+  const toggleAllShown = () => {
+    setSelected((current) => {
+      const next = new Set(current);
+      if (allShownSelected) {
+        for (const person of shown) next.delete(person.id);
+      } else {
+        for (const person of shown) next.add(person.id);
+      }
+      return next;
+    });
+  };
+
+  const learnSelectedVoices = async () => {
+    if (learningBatch || selected.size === 0) return;
+    const ids = [...selected];
+    setLearningBatch(true);
+    setLearningProgress({ current: 0, total: ids.length, person_id: ids[0], name: '', status: 'learning' });
+    try {
+      const result = await learnContactVoices(ids, (progress) => setLearningProgress(progress));
+      if (result.unavailable) {
+        toast.error('Could not learn voices', { description: result.unavailable });
+        return;
+      }
+      const learnedCount = result.learned.length;
+      const skippedCount = result.skipped.length;
+      if (learnedCount > 0 && skippedCount === 0) {
+        toast.success(
+          learnedCount === 1 ? `Learned ${result.learned[0].name}'s voice` : `Learned ${learnedCount} voices`,
+        );
+        setSelected(new Set());
+      } else if (learnedCount > 0 && skippedCount > 0) {
+        const skippedNames = result.skipped.slice(0, 3).map((item) => item.name).join(', ');
+        toast.success(`Learned ${learnedCount} voice${learnedCount === 1 ? '' : 's'}`, {
+          description: `Skipped ${skippedCount} (${skippedNames}${skippedCount > 3 ? '…' : ''}) with no clear call audio.`,
+        });
+        setSelected(new Set());
+      } else if (skippedCount > 0) {
+        toast.info('No voices learned', {
+          description:
+            skippedCount === 1
+              ? result.skipped[0].reason
+              : `Skipped ${skippedCount} contacts with no clear call audio.`,
+        });
+      }
+    } catch (error) {
+      toast.error('Could not learn voices', { description: describeVoiceError(error) });
+    } finally {
+      setLearningBatch(false);
+      setLearningProgress(null);
+    }
+  };
 
   return (
     <div className="h-full overflow-y-auto bg-af-panel">
@@ -144,82 +206,109 @@ function ContactsInner() {
           ) : shown.length === 0 ? (
             <EmptyState icon={<Search />} title="No one matches" description="Try part of a name, a company or an email." />
           ) : (
-            <ul className="af-appear overflow-hidden rounded-xl border border-af-border bg-af-panel-2/40">
-              {shown.map((person) => {
-                const seen = parseDate(person.lastSeenAt);
-                const checked = selected.has(person.id);
-                return (
-                  <li
-                    key={person.id}
-                    onClick={() => (selecting ? toggle(person.id) : router.push(`/person?id=${encodeURIComponent(person.id)}`))}
-                    className={cn(
-                      'group/row grid cursor-pointer grid-cols-[1.25rem_minmax(0,1fr)_auto] items-center gap-3 border-b border-af-border px-3 py-2.5 transition-colors last:border-b-0 md:grid-cols-[1.25rem_minmax(0,1fr)_13rem_9.5rem_1.75rem]',
-                      checked ? 'bg-af-accent/[0.1]' : 'hover:bg-af-hover/70',
-                    )}
-                  >
-                    <span onClick={(event) => event.stopPropagation()} className="flex items-center">
-                      <Checkbox
-                        checked={checked}
-                        onCheckedChange={() => toggle(person.id)}
-                        aria-label={checked ? `Deselect ${person.displayName}` : `Select ${person.displayName}`}
-                        className={cn('transition-opacity', selecting || checked ? 'opacity-100' : 'opacity-40 group-hover/row:opacity-100')}
-                      />
-                    </span>
-                    <span className="flex min-w-0 items-center gap-3">
-                      <Avatar name={person.displayName} size="md" />
-                      <span className="min-w-0">
-                        <span className="block truncate text-[13px] font-medium text-af-text">{person.displayName}</span>
-                        <span className="block truncate text-xs text-af-text-3">
-                          {[person.role, person.company].filter(Boolean).join(' · ') || person.email || `${person.meetingCount} meeting${person.meetingCount === 1 ? '' : 's'}`}
+            <div className="af-appear overflow-hidden rounded-xl border border-af-border bg-af-panel-2/40">
+              <div className="flex items-center justify-between border-b border-af-border bg-af-panel-2/60 px-3 py-2">
+                <label className="flex cursor-pointer select-none items-center gap-3 text-xs font-medium text-af-text-3 transition-colors hover:text-af-text">
+                  <Checkbox
+                    checked={allShownSelected ? true : someShownSelected ? 'indeterminate' : false}
+                    onCheckedChange={toggleAllShown}
+                    disabled={learningBatch}
+                    aria-label={allShownSelected ? 'Deselect all contacts' : 'Select all contacts'}
+                  />
+                  <span>
+                    {allShownSelected ? 'Deselect all' : 'Select all'} ({shown.length})
+                  </span>
+                </label>
+                {selecting && (
+                  <span className="text-xs tabular-nums text-af-text-3">{selected.size} selected</span>
+                )}
+              </div>
+              <ul>
+                {shown.map((person) => {
+                  const seen = parseDate(person.lastSeenAt);
+                  const checked = selected.has(person.id);
+                  const hasVoice = learnedVoiceIds.has(person.id);
+                  return (
+                    <li
+                      key={person.id}
+                      onClick={() => (selecting ? toggle(person.id) : router.push(`/person?id=${encodeURIComponent(person.id)}`))}
+                      className={cn(
+                        'group/row grid cursor-pointer grid-cols-[1.25rem_minmax(0,1fr)_auto] items-center gap-3 border-b border-af-border px-3 py-2.5 transition-colors last:border-b-0 md:grid-cols-[1.25rem_minmax(0,1fr)_13rem_9.5rem_1.75rem]',
+                        checked ? 'bg-af-accent/[0.1]' : 'hover:bg-af-hover/70',
+                      )}
+                    >
+                      <span onClick={(event) => event.stopPropagation()} className="flex items-center">
+                        <Checkbox
+                          checked={checked}
+                          onCheckedChange={() => toggle(person.id)}
+                          disabled={learningBatch}
+                          aria-label={checked ? `Deselect ${person.displayName}` : `Select ${person.displayName}`}
+                          className={cn('transition-opacity', selecting || checked ? 'opacity-100' : 'opacity-40 group-hover/row:opacity-100')}
+                        />
+                      </span>
+                      <span className="flex min-w-0 items-center gap-3">
+                        <Avatar name={person.displayName} size="md" />
+                        <span className="min-w-0">
+                          <span className="flex items-center gap-1.5">
+                            <span className="truncate text-[13px] font-medium text-af-text">{person.displayName}</span>
+                            {hasVoice && (
+                              <span title="Voice learned" className="inline-flex shrink-0 text-af-accent">
+                                <Fingerprint className="h-3.5 w-3.5" aria-label="Voice learned" />
+                              </span>
+                            )}
+                          </span>
+                          <span className="block truncate text-xs text-af-text-3">
+                            {[person.role, person.company].filter(Boolean).join(' · ') || person.email || `${person.meetingCount} meeting${person.meetingCount === 1 ? '' : 's'}`}
+                          </span>
                         </span>
                       </span>
-                    </span>
-                    <span className="hidden min-w-0 flex-wrap gap-1 md:flex">
-                      {person.groups.slice(0, 2).map((group) => (
-                        <GroupChip key={group.id} group={group} size="xs" />
-                      ))}
-                      {person.groups.length > 2 && <span className="text-[11px] text-af-text-4">+{person.groups.length - 2}</span>}
-                    </span>
-                    <span className="hidden text-right text-xs tabular-nums text-af-text-3 md:block">
-                      {person.meetingCount > 0
-                        ? `${person.meetingCount} meeting${person.meetingCount === 1 ? '' : 's'}${seen ? ` · ${formatRelativePast(seen)}` : ''}`
-                        : 'Not met yet'}
-                    </span>
-                    <DropdownMenu>
-                      <DropdownMenuTrigger asChild>
-                        <button
-                          type="button"
-                          onClick={(event) => event.stopPropagation()}
-                          aria-label={`Actions for ${person.displayName}`}
-                          className="flex h-7 w-7 items-center justify-center rounded-md text-af-text-3 opacity-0 transition-[opacity,background-color] hover:bg-af-active hover:text-af-text focus-visible:opacity-100 group-hover/row:opacity-100 data-[state=open]:opacity-100"
-                        >
-                          <MoreHorizontal className="h-4 w-4" />
-                        </button>
-                      </DropdownMenuTrigger>
-                      <DropdownMenuContent align="end" className="w-48" onClick={(event) => event.stopPropagation()}>
-                        <DropdownMenuItem onSelect={() => router.push(`/person?id=${encodeURIComponent(person.id)}`)}>
-                          <ArrowUpRight />
-                          Open
-                        </DropdownMenuItem>
-                        <DropdownMenuItem onSelect={() => setEditing(person)}>
-                          <Pencil />
-                          Edit
-                        </DropdownMenuItem>
-                        <DropdownMenuItem onSelect={() => setMerging([person.id])}>
-                          <GitMerge />
-                          Merge into…
-                        </DropdownMenuItem>
-                        <DropdownMenuSeparator />
-                        <DropdownMenuItem variant="danger" onSelect={() => setDeleting([person.id])}>
-                          <Trash2 />
-                          Delete…
-                        </DropdownMenuItem>
-                      </DropdownMenuContent>
-                    </DropdownMenu>
-                  </li>
-                );
-              })}
-            </ul>
+                      <span className="hidden min-w-0 flex-wrap gap-1 md:flex">
+                        {person.groups.slice(0, 2).map((group) => (
+                          <GroupChip key={group.id} group={group} size="xs" />
+                        ))}
+                        {person.groups.length > 2 && <span className="text-[11px] text-af-text-4">+{person.groups.length - 2}</span>}
+                      </span>
+                      <span className="hidden text-right text-xs tabular-nums text-af-text-3 md:block">
+                        {person.meetingCount > 0
+                          ? `${person.meetingCount} meeting${person.meetingCount === 1 ? '' : 's'}${seen ? ` · ${formatRelativePast(seen)}` : ''}`
+                          : 'Not met yet'}
+                      </span>
+                      <DropdownMenu>
+                        <DropdownMenuTrigger asChild>
+                          <button
+                            type="button"
+                            onClick={(event) => event.stopPropagation()}
+                            aria-label={`Actions for ${person.displayName}`}
+                            className="flex h-7 w-7 items-center justify-center rounded-md text-af-text-3 opacity-0 transition-[opacity,background-color] hover:bg-af-active hover:text-af-text focus-visible:opacity-100 group-hover/row:opacity-100 data-[state=open]:opacity-100"
+                          >
+                            <MoreHorizontal className="h-4 w-4" />
+                          </button>
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent align="end" className="w-48" onClick={(event) => event.stopPropagation()}>
+                          <DropdownMenuItem onSelect={() => router.push(`/person?id=${encodeURIComponent(person.id)}`)}>
+                            <ArrowUpRight />
+                            Open
+                          </DropdownMenuItem>
+                          <DropdownMenuItem onSelect={() => setEditing(person)}>
+                            <Pencil />
+                            Edit
+                          </DropdownMenuItem>
+                          <DropdownMenuItem onSelect={() => setMerging([person.id])}>
+                            <GitMerge />
+                            Merge into…
+                          </DropdownMenuItem>
+                          <DropdownMenuSeparator />
+                          <DropdownMenuItem variant="danger" onSelect={() => setDeleting([person.id])}>
+                            <Trash2 />
+                            Delete…
+                          </DropdownMenuItem>
+                        </DropdownMenuContent>
+                      </DropdownMenu>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
           )}
         </div>
       </div>
@@ -228,15 +317,31 @@ function ContactsInner() {
         <div className="pointer-events-none fixed inset-x-0 bottom-6 z-40 flex justify-center" style={{ paddingLeft: 'var(--af-sidebar-width, 16rem)' }}>
           <div className="pointer-events-auto flex animate-af-rise items-center gap-1.5 rounded-2xl border border-af-border-strong bg-af-elevated/95 p-1.5 pl-4 shadow-2xl backdrop-blur-xl">
             <span className="mr-2 text-[13px] font-medium tabular-nums text-af-text">{selected.size} selected</span>
-            <Button variant="secondary" size="sm" onClick={() => setMerging([...selected])} disabled={selected.size < 2}>
+            {labs.voiceProfiles && (
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => void learnSelectedVoices()}
+                loading={learningBatch}
+                disabled={learningBatch}
+              >
+                <Fingerprint />
+                {learningBatch && learningProgress
+                  ? `Learning ${Math.max(1, learningProgress.current)}/${learningProgress.total}…`
+                  : selected.size === 1
+                    ? 'Learn voice'
+                    : 'Learn all voice'}
+              </Button>
+            )}
+            <Button variant="secondary" size="sm" onClick={() => setMerging([...selected])} disabled={selected.size < 2 || learningBatch}>
               <GitMerge />
               Merge
             </Button>
-            <Button variant="danger-ghost" size="sm" onClick={() => setDeleting([...selected])}>
+            <Button variant="danger-ghost" size="sm" onClick={() => setDeleting([...selected])} disabled={learningBatch}>
               <Trash2 />
               Delete
             </Button>
-            <Button variant="ghost" size="icon-sm" onClick={() => setSelected(new Set())} aria-label="Clear selection">
+            <Button variant="ghost" size="icon-sm" onClick={() => setSelected(new Set())} disabled={learningBatch} aria-label="Clear selection">
               <X />
             </Button>
           </div>

@@ -656,6 +656,7 @@ pub fn run() {
             diarization::voice_profiles::set_voice_profiles_enabled,
             diarization::voice_profiles::enroll_voice_profile,
             diarization::voice_profiles::enroll_person_voice,
+            diarization::voice_profiles::enroll_people_voices,
             diarization::voice_profiles::list_voice_profiles,
             diarization::voice_profiles::delete_voice_profile,
             save_transcript,

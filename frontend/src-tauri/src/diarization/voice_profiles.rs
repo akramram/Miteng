@@ -7,8 +7,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 use std::sync::Mutex;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use sqlx::SqlitePool;
+use tauri::Emitter;
 
 use super::models::DiarizationModels;
 
@@ -318,16 +319,24 @@ impl From<EnrollError> for String {
     }
 }
 
-/// Embeds up to `LEARN_TURNS` clean turns of one meeting's call audio.
-fn embed_turns(track: &Path, turns: &[(f64, f64)]) -> Result<Vec<Vec<f32>>> {
+/// Embeds up to `LEARN_TURNS` clean turns of one meeting's call audio,
+/// reusing `models` across calls to avoid reloading ONNX sessions.
+fn embed_turns_with_models(
+    models: &mut Option<DiarizationModels>,
+    track: &Path,
+    turns: &[(f64, f64)],
+) -> Result<Vec<Vec<f32>>> {
     let audio = crate::audio::decoder::decode_audio_file(track)?.to_whisper_format();
-    let mut models = DiarizationModels::load(&super::diarization_model_dir())?;
+    if models.is_none() {
+        *models = Some(DiarizationModels::load(&super::diarization_model_dir())?);
+    }
+    let loaded = models.as_mut().expect("diarization models initialized");
     let mut vectors = Vec::new();
     for &(start, end) in turns.iter().take(LEARN_TURNS) {
         let first = (start * 16_000.0) as usize;
         let last = (end * 16_000.0) as usize;
         if first >= last || last > audio.len() { continue; }
-        if let Ok(vector) = models.embed(&audio[first..last]) {
+        if let Ok(vector) = loaded.embed(&audio[first..last]) {
             if vector.len() == 128 { vectors.push(vector); }
         }
     }
@@ -340,6 +349,7 @@ async fn meeting_share(
     pool: &SqlitePool,
     meeting_id: &str,
     speaker: &str,
+    models: &mut Option<DiarizationModels>,
 ) -> Result<(String, String, VoiceSource), EnrollError> {
     use EnrollError::{Meeting, Unavailable};
     let failed = |error: sqlx::Error| Meeting(error.to_string());
@@ -404,8 +414,15 @@ async fn meeting_share(
     if turns.is_empty() {
         return Err(no_clear_turn());
     }
-    let vectors = tokio::task::spawn_blocking(move || embed_turns(&track, &turns))
-        .await.map_err(|error| Meeting(error.to_string()))?.map_err(|error| Meeting(error.to_string()))?;
+    let mut loaded = models.take();
+    let (returned_models, embedded) = tokio::task::spawn_blocking(move || {
+        let res = embed_turns_with_models(&mut loaded, &track, &turns);
+        (loaded, res)
+    })
+    .await
+    .map_err(|error| Meeting(error.to_string()))?;
+    *models = returned_models;
+    let vectors = embedded.map_err(|error| Meeting(error.to_string()))?;
     if vectors.is_empty() {
         return Err(no_clear_turn());
     }
@@ -445,8 +462,160 @@ pub async fn enroll_voice_profile(
     meeting_id: String,
     speaker: String,
 ) -> Result<VoiceProfileInfo, String> {
-    let (person_id, name, share) = meeting_share(state.db_manager.pool(), &meeting_id, &speaker).await?;
+    let mut models = None;
+    let (person_id, name, share) = meeting_share(state.db_manager.pool(), &meeting_id, &speaker, &mut models).await?;
     Ok(store_shares(&person_id, &name, vec![share], false)?)
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct BatchEnrollFailure {
+    pub person_id: String,
+    pub name: String,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct BatchEnrollResult {
+    pub learned: Vec<VoiceProfileInfo>,
+    pub skipped: Vec<BatchEnrollFailure>,
+    pub unavailable: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+struct BatchEnrollProgress {
+    current: usize,
+    total: usize,
+    person_id: String,
+    name: String,
+    status: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<String>,
+}
+
+fn dedupe_person_ids(person_ids: Vec<String>) -> Vec<String> {
+    let mut seen = HashSet::with_capacity(person_ids.len());
+    person_ids.into_iter().filter(|id| seen.insert(id.clone())).collect()
+}
+
+/// Learns voices for a batch of contacts, reusing the loaded ONNX models
+/// across all meetings and contacts so sessions are not reloaded per turn/person.
+#[tauri::command]
+pub async fn enroll_people_voices(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, crate::state::AppState>,
+    person_ids: Vec<String>,
+) -> Result<BatchEnrollResult, String> {
+    let person_ids = dedupe_person_ids(person_ids);
+    if person_ids.is_empty() {
+        return Ok(BatchEnrollResult { learned: Vec::new(), skipped: Vec::new(), unavailable: None });
+    }
+    if !enabled() {
+        return Ok(BatchEnrollResult {
+            learned: Vec::new(),
+            skipped: Vec::new(),
+            unavailable: Some("Turn on Voice profiles in Settings > Labs first.".into()),
+        });
+    }
+    if !super::pyannote_models_available() {
+        return Ok(BatchEnrollResult {
+            learned: Vec::new(),
+            skipped: Vec::new(),
+            unavailable: Some("Voice profiles need the speaker models. Download them in Settings > Transcription.".into()),
+        });
+    }
+
+    let pool = state.db_manager.pool();
+    let total = person_ids.len();
+    let mut models: Option<DiarizationModels> = None;
+    let mut learned = Vec::new();
+    let mut skipped = Vec::new();
+
+    for (index, person_id) in person_ids.into_iter().enumerate() {
+        let current = index + 1;
+        let name: Option<String> = sqlx::query_scalar("SELECT display_name FROM people WHERE id = ?")
+            .bind(&person_id)
+            .fetch_optional(pool)
+            .await
+            .map_err(|error| error.to_string())?;
+        let Some(name) = name else {
+            let reason = "Contact not found".to_string();
+            let _ = app.emit("voice-profiles-batch-progress", BatchEnrollProgress {
+                current, total, person_id: person_id.clone(), name: "Unknown".into(), status: "skipped", reason: Some(reason.clone()),
+            });
+            skipped.push(BatchEnrollFailure { person_id, name: "Unknown".into(), reason });
+            continue;
+        };
+
+        let _ = app.emit("voice-profiles-batch-progress", BatchEnrollProgress {
+            current, total, person_id: person_id.clone(), name: name.clone(), status: "learning", reason: None,
+        });
+
+        let meetings: Vec<(String, String)> = sqlx::query_as(
+            "SELECT ps.meeting_id, ps.speaker_label FROM person_speakers ps \
+             JOIN meetings m ON m.id = ps.meeting_id \
+             WHERE ps.person_id = ? \
+             ORDER BY m.created_at DESC LIMIT ?",
+        )
+        .bind(&person_id)
+        .bind(MAX_SOURCES as i64)
+        .fetch_all(pool)
+        .await
+        .map_err(|error| error.to_string())?;
+
+        if meetings.is_empty() {
+            let reason = format!("{name} is not named as a speaker in a saved meeting yet.");
+            let _ = app.emit("voice-profiles-batch-progress", BatchEnrollProgress {
+                current, total, person_id: person_id.clone(), name: name.clone(), status: "skipped", reason: Some(reason.clone()),
+            });
+            skipped.push(BatchEnrollFailure { person_id, name, reason });
+            continue;
+        }
+
+        let tried = meetings.len();
+        let mut shares = Vec::new();
+        let mut last_problem = String::new();
+        for (meeting, label) in meetings.into_iter().rev() {
+            match meeting_share(pool, &meeting, &label, &mut models).await {
+                Ok((_, _, share)) => shares.push(share),
+                Err(EnrollError::Unavailable(message)) => {
+                    return Ok(BatchEnrollResult { learned, skipped, unavailable: Some(message) });
+                }
+                Err(EnrollError::Meeting(message)) => last_problem = message,
+            }
+        }
+
+        if shares.is_empty() {
+            let reason = if tried == 1 {
+                last_problem
+            } else {
+                format!(
+                    "None of {name}'s last {tried} meetings has clear call audio of them. Learning a voice needs meetings recorded with Save audio on, where they speak for turns of 2 to 15 seconds."
+                )
+            };
+            let _ = app.emit("voice-profiles-batch-progress", BatchEnrollProgress {
+                current, total, person_id: person_id.clone(), name: name.clone(), status: "skipped", reason: Some(reason.clone()),
+            });
+            skipped.push(BatchEnrollFailure { person_id, name, reason });
+            continue;
+        }
+
+        match store_shares(&person_id, &name, shares, true) {
+            Ok(info) => {
+                let _ = app.emit("voice-profiles-batch-progress", BatchEnrollProgress {
+                    current, total, person_id: person_id.clone(), name: name.clone(), status: "learned", reason: None,
+                });
+                learned.push(info);
+            }
+            Err(EnrollError::Unavailable(reason)) | Err(EnrollError::Meeting(reason)) => {
+                let _ = app.emit("voice-profiles-batch-progress", BatchEnrollProgress {
+                    current, total, person_id: person_id.clone(), name: name.clone(), status: "skipped", reason: Some(reason.clone()),
+                });
+                skipped.push(BatchEnrollFailure { person_id, name, reason });
+            }
+        }
+    }
+
+    Ok(BatchEnrollResult { learned, skipped, unavailable: None })
 }
 
 /// Learns a contact's voice. With a meeting, that meeting's audio is added to
@@ -475,9 +644,10 @@ pub async fn enroll_person_voice(
     let tried = meetings.len();
     let mut shares = Vec::new();
     let mut last_problem = String::new();
+    let mut models = None;
     // Oldest first, so the newest meetings are the ones a full list keeps.
     for (meeting, label) in meetings.into_iter().rev() {
-        match meeting_share(pool, &meeting, &label).await {
+        match meeting_share(pool, &meeting, &label, &mut models).await {
             Ok((_, _, share)) => shares.push(share),
             Err(EnrollError::Unavailable(message)) => return Err(message),
             Err(EnrollError::Meeting(message)) => last_problem = message,
@@ -710,5 +880,17 @@ mod tests {
     fn a_voice_needs_two_clear_turns() {
         assert!(build_profile("p1".into(), "Alice".into(), vec![share("m1", 0, 1)]).is_err());
         assert!(build_profile("p1".into(), "Alice".into(), vec![share("m1", 0, 1), share("m2", 0, 1)]).is_ok());
+    }
+
+    #[test]
+    fn batch_dedupes_person_ids_in_order() {
+        let deduped = dedupe_person_ids(vec![
+            "p1".into(),
+            "p2".into(),
+            "p1".into(),
+            "p3".into(),
+            "p2".into(),
+        ]);
+        assert_eq!(deduped, vec!["p1", "p2", "p3"]);
     }
 }
