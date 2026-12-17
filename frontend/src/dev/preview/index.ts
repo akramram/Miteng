@@ -580,6 +580,27 @@ function handle(cmd: string, args: Args): unknown {
         setTimeout(() => resolve({ person_id: person.id, name: person.displayName, samples: voice.samples, meetings: voice.meetings }), 900),
       );
     }
+    case 'enroll_people_voices': {
+      const personIds = Array.isArray(args.personIds) ? (args.personIds as string[]) : [];
+      const learned: Array<{ person_id: string; name: string; samples: number; meetings: number }> = [];
+      const skipped: Array<{ person_id: string; name: string; reason: string }> = [];
+      for (const personId of personIds) {
+        const person = state.people.find((entry) => entry.id === personId);
+        if (!person) {
+          skipped.push({ person_id: personId, name: 'Unknown', reason: 'Contact not found' });
+          continue;
+        }
+        const theirs = state.links.filter((link) => link.personId === person.id).map((link) => link.meetingId);
+        if (theirs.length === 0) {
+          skipped.push({ person_id: person.id, name: person.displayName, reason: `${person.displayName} is not named as a speaker in a saved meeting yet.` });
+          continue;
+        }
+        const voice = { person_id: person.id, samples: theirs.length * 4, meetings: theirs.length, from: theirs };
+        state.voices = [...state.voices.filter((entry) => entry.person_id !== person.id), voice];
+        learned.push({ person_id: person.id, name: person.displayName, samples: voice.samples, meetings: voice.meetings });
+      }
+      return new Promise((resolve) => setTimeout(() => resolve({ learned, skipped, unavailable: null }), 600));
+    }
     case 'delete_voice_profile':
       state.voices = state.voices.filter((voice) => voice.person_id !== args.personId);
       return null;
