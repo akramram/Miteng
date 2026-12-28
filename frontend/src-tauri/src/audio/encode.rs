@@ -37,6 +37,7 @@ pub fn encode_single_audio(
     debug!("Using FFmpeg at: {:?}", ffmpeg_path);
 
     let mut command = Command::new(ffmpeg_path);
+    crate::paths::configure_command_temp_dir(&mut command);
     command
         .args([
             "-f",

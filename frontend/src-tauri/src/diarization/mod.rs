@@ -955,34 +955,103 @@ fn extract_manual_speaker_names(label: &str) -> Vec<String> {
     names
 }
 
+/// RAII holder for an audio input handed to diarization. Temporary WAV files
+/// decoded by ffmpeg are removed automatically when dropped (on success, error,
+/// or panic unwind).
+enum WavInput {
+    Original(PathBuf),
+    Temp(tempfile::TempPath),
+}
+
+impl WavInput {
+    fn path(&self) -> &Path {
+        match self {
+            Self::Original(path) => path.as_path(),
+            Self::Temp(temp) => temp.as_ref(),
+        }
+    }
+}
+
+fn format_ffmpeg_failure(input_path: &Path, output_path: &Path, status: std::process::ExitStatus, stderr: &str) -> String {
+    let trimmed = stderr.trim();
+    let excerpt = if trimmed.is_empty() {
+        "no stderr output".to_string()
+    } else {
+        let mut s = trimmed.chars().take(400).collect::<String>();
+        if trimmed.chars().count() > 400 {
+            s.push('…');
+        }
+        s
+    };
+    let lower = trimmed.to_ascii_lowercase();
+    let output_str = output_path.to_string_lossy().to_ascii_lowercase();
+    let is_temp_write_error = lower.contains("error opening output")
+        || lower.contains("read-only file system")
+        || lower.contains("no space left on device")
+        || lower.contains("disk full")
+        || (lower.contains(&output_str)
+            && (lower.contains("permission denied")
+                || lower.contains("no such file or directory")
+                || lower.contains("could not open")));
+    if is_temp_write_error {
+        format!(
+            "Cannot write temporary WAV file at {} while decoding {}: {}",
+            output_path.display(),
+            input_path.display(),
+            excerpt
+        )
+    } else {
+        format!(
+            "Cannot read recording {} (ffmpeg exited with {}): {}",
+            input_path.display(),
+            status,
+            excerpt
+        )
+    }
+}
+
 /// Decode any supported audio container to a temporary 16 kHz mono WAV using
 /// the bundled ffmpeg. Returns the original path unchanged if it's already WAV.
-fn ensure_wav(path: &Path) -> Result<(PathBuf, bool)> {
+fn ensure_wav(path: &Path) -> Result<WavInput> {
     if path
         .extension()
         .and_then(|e| e.to_str())
         .map(|e| e.eq_ignore_ascii_case("wav"))
         .unwrap_or(false)
     {
-        return Ok((path.to_path_buf(), false));
+        return Ok(WavInput::Original(path.to_path_buf()));
     }
 
     let ffmpeg = crate::audio::ffmpeg::find_ffmpeg_path()
         .ok_or_else(|| anyhow!("ffmpeg not found — cannot decode {}", path.display()))?;
 
-    static TEMP_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let out = std::env::temp_dir().join(format!(
-        "meetily-diarize-{}-{}-{}.wav",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis())
-            .unwrap_or(0),
-        TEMP_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-    ));
-
-    log::info!("🎞️ Decoding {} → 16 kHz mono WAV for diarization", path.display());
     let mut cmd = std::process::Command::new(&ffmpeg);
+    let temp_dir = crate::paths::configure_command_temp_dir(&mut cmd);
+    let temp_file = tempfile::Builder::new()
+        .prefix("meetily-diarize-")
+        .suffix(".wav")
+        .tempfile_in(&temp_dir)
+        .map_err(|e| {
+            log::error!(
+                "Cannot write temporary WAV file in {} for {}: {}",
+                temp_dir.display(),
+                path.display(),
+                e
+            );
+            anyhow!(
+                "Cannot write temporary WAV file in {}: {}",
+                temp_dir.display(),
+                e
+            )
+        })?;
+    let temp_path = temp_file.into_temp_path();
+    let out = temp_path.to_path_buf();
+
+    log::info!(
+        "🎞️ Decoding {} → 16 kHz mono WAV for diarization ({})",
+        path.display(),
+        out.display()
+    );
     cmd.args([
         "-hide_banner",
         "-loglevel", "error",
@@ -991,7 +1060,10 @@ fn ensure_wav(path: &Path) -> Result<(PathBuf, bool)> {
     ])
     .arg(path)
     .args(["-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le"])
-    .arg(&out);
+    .arg(&out)
+    .stdin(std::process::Stdio::null())
+    .stdout(std::process::Stdio::piped())
+    .stderr(std::process::Stdio::piped());
 
     #[cfg(target_os = "windows")]
     {
@@ -999,14 +1071,43 @@ fn ensure_wav(path: &Path) -> Result<(PathBuf, bool)> {
         cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
     }
 
-    let status = cmd
-        .status()
-        .map_err(|e| anyhow!("Failed to run ffmpeg: {}", e))?;
-    if !status.success() || !out.exists() {
-        let _ = std::fs::remove_file(&out);
-        return Err(anyhow!("ffmpeg failed to decode {}", path.display()));
+    let output = cmd
+        .output()
+        .map_err(|e| anyhow!("Failed to run ffmpeg for {}: {}", path.display(), e))?;
+    let stderr_text = String::from_utf8_lossy(&output.stderr);
+    if !stderr_text.trim().is_empty() {
+        if output.status.success() {
+            log::debug!("ffmpeg stderr for {}: {}", path.display(), stderr_text.trim());
+        } else {
+            log::error!(
+                "ffmpeg failed for {} (exit {}): {}",
+                path.display(),
+                output.status,
+                stderr_text.trim()
+            );
+        }
     }
-    Ok((out, true))
+    if !output.status.success() {
+        return Err(anyhow!(
+            "{}",
+            format_ffmpeg_failure(path, &out, output.status, &stderr_text)
+        ));
+    }
+    let meta = std::fs::metadata(&out).map_err(|e| {
+        anyhow!(
+            "Cannot write temporary WAV file at {} for {}: {}",
+            out.display(),
+            path.display(),
+            e
+        )
+    })?;
+    if meta.len() == 0 {
+        return Err(anyhow!(
+            "Cannot read recording {}: ffmpeg produced an empty audio file.",
+            path.display()
+        ));
+    }
+    Ok(WavInput::Temp(temp_path))
 }
 
 /// Diarize a meeting's recording and assign "Speaker N" labels to its transcript segments.
@@ -1065,16 +1166,8 @@ pub async fn diarize_meeting(
                     mic.display(),
                     system.display()
                 );
-                let (mic_wav, mic_temp) = ensure_wav(&mic)?;
-                let (system_wav, system_temp) = match ensure_wav(&system) {
-                    Ok(decoded) => decoded,
-                    Err(error) => {
-                        if mic_temp {
-                            let _ = std::fs::remove_file(&mic_wav);
-                        }
-                        return Err(error);
-                    }
-                };
+                let mic_wav = ensure_wav(&mic)?;
+                let system_wav = ensure_wav(&system)?;
 
                 let dual_result = (|| -> Result<DiarizationResult> {
                     let remote_count = num_speakers.map(|k| k.saturating_sub(1).max(1));
@@ -1086,7 +1179,7 @@ pub async fn diarize_meeting(
                         let model_path = diarization_user_model_dir().join(nemotron::NEMOTRON_MODEL_FILENAME);
                         let mut nemotron_model = nemotron::NemotronDiarizationModel::new(&model_path, max_spks, thresh)?;
 
-                        let (mic_samples, mic_sr) = dsp::read_wav(&mic_wav)?;
+                        let (mic_samples, mic_sr) = dsp::read_wav(mic_wav.path())?;
                         let mic_result = nemotron_model.diarize(&mic_samples, mic_sr)?;
 
                         nemotron_model.reset_streaming_state();
@@ -1098,7 +1191,7 @@ pub async fn diarize_meeting(
                                 user_speaker: None,
                             }
                         } else {
-                            let (sys_samples, sys_sr) = dsp::read_wav(&system_wav)?;
+                            let (sys_samples, sys_sr) = dsp::read_wav(system_wav.path())?;
                             nemotron_model.diarize(&sys_samples, sys_sr)?
                         };
 
@@ -1141,9 +1234,9 @@ pub async fn diarize_meeting(
 
                     // Pyannote dual track path
                     let model_dir = diarization_model_dir();
-                    let mic_embeddings = embeddings_for_debug(&mic_wav, &model_dir).ok();
+                    let mic_embeddings = embeddings_for_debug(mic_wav.path(), &model_dir).ok();
 
-                    let mic_result = diarize_file_with_models(&mic_wav, &model_dir, Some(1), threshold)?;
+                    let mic_result = diarize_file_with_models(mic_wav.path(), &model_dir, Some(1), threshold)?;
                     let system_result = if num_speakers == Some(1) {
                         DiarizationResult {
                             segments: Vec::new(),
@@ -1152,7 +1245,7 @@ pub async fn diarize_meeting(
                             user_speaker: None,
                         }
                     } else {
-                        diarize_file_with_models(&system_wav, &model_dir, remote_count, threshold)?
+                        diarize_file_with_models(system_wav.path(), &model_dir, remote_count, threshold)?
                     };
                     if let Some(embeddings) = mic_embeddings {
                         let labels = clustering::agglomerative(
@@ -1218,7 +1311,7 @@ pub async fn diarize_meeting(
                 })();
 
                 let profile_names = match &dual_result {
-                    Ok(result) => match voice_profiles::match_offline_speakers(&system_wav, &result.segments.iter()
+                    Ok(result) => match voice_profiles::match_offline_speakers(system_wav.path(), &result.segments.iter()
                         .filter(|segment| segment.speaker != 0).cloned().collect::<Vec<_>>()) {
                         Ok(names) => names,
                         Err(error) => {
@@ -1228,21 +1321,12 @@ pub async fn diarize_meeting(
                     },
                     Err(_) => std::collections::HashMap::new(),
                 };
-                if mic_temp {
-                    let _ = std::fs::remove_file(&mic_wav);
-                }
-                if system_temp {
-                    let _ = std::fs::remove_file(&system_wav);
-                }
                 return dual_result.map(|result| (result, true, profile_names));
             }
         }
 
-        let (wav, is_temp) = ensure_wav(&source)?;
-        let out = diarize_file_with_engine(&wav, &engine_for_blocking, num_speakers, threshold);
-        if is_temp {
-            let _ = std::fs::remove_file(&wav);
-        }
+        let wav = ensure_wav(&source)?;
+        let out = diarize_file_with_engine(wav.path(), &engine_for_blocking, num_speakers, threshold);
         out.map(|result| (result, false, std::collections::HashMap::new()))
     })
     .await
@@ -1925,5 +2009,100 @@ mod tests {
             );
         }
         println!("==========================\n");
+    }
+
+    #[test]
+    fn ensure_wav_recovers_from_deleted_tmpdir_and_cleans_up_on_success() {
+        let Some(ffmpeg) = crate::audio::ffmpeg::find_ffmpeg_path() else {
+            eprintln!("skipping: ffmpeg not available");
+            return;
+        };
+
+        let media_dir = tempfile::tempdir().unwrap();
+        let valid_mp4 = media_dir.path().join("valid.mp4");
+        let gen = std::process::Command::new(&ffmpeg)
+            .args([
+                "-hide_banner", "-loglevel", "error", "-y",
+                "-f", "lavfi", "-i", "anullsrc=r=16000:cl=mono",
+                "-t", "0.2",
+                "-c:a", "aac",
+            ])
+            .arg(&valid_mp4)
+            .output()
+            .expect("run ffmpeg to synthesize fixture");
+        assert!(gen.status.success(), "ffmpeg fixture failed: {}", String::from_utf8_lossy(&gen.stderr));
+
+        let ephemeral = crate::paths::temp_dir().join(format!("miteng-diarize-ephemeral-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&ephemeral).unwrap();
+        let _guard = crate::paths::tests::TempEnvGuard::set_tmpdir(&ephemeral);
+
+        let first = ensure_wav(&valid_mp4).expect("first decode with valid TMPDIR should succeed");
+        let first_path = first.path().to_path_buf();
+        assert!(first_path.starts_with(&ephemeral));
+        assert!(first_path.is_file());
+        drop(first);
+        assert!(!first_path.exists(), "temp WAV must be removed on drop");
+
+        // Delete TMPDIR between two runs to mirror a vanished worker shell.
+        std::fs::remove_dir_all(&ephemeral).unwrap();
+        let second = ensure_wav(&valid_mp4).expect("second decode should fall back after TMPDIR vanishes");
+        let second_path = second.path().to_path_buf();
+        assert!(!ephemeral.exists(), "must not recreate vanished TMPDIR");
+        assert!(!second_path.starts_with(&ephemeral));
+        assert!(second_path.is_file());
+        drop(second);
+        assert!(!second_path.exists(), "fallback temp WAV must be removed on drop");
+    }
+
+    #[test]
+    fn ensure_wav_reports_unreadable_broken_audio_and_cleans_temp_file() {
+        let Some(_ffmpeg) = crate::audio::ffmpeg::find_ffmpeg_path() else {
+            eprintln!("skipping: ffmpeg not available");
+            return;
+        };
+
+        let media_dir = tempfile::tempdir().unwrap();
+        let broken_mp4 = media_dir.path().join("broken.mp4");
+        std::fs::write(&broken_mp4, b"this is not a valid mp4 recording").unwrap();
+
+        let scratch = tempfile::tempdir().unwrap();
+        let _guard = crate::paths::tests::TempEnvGuard::set_tmpdir(scratch.path());
+
+        let err = ensure_wav(&broken_mp4)
+            .err()
+            .expect("broken mp4 must fail")
+            .to_string();
+        assert!(err.starts_with("Cannot read recording "), "unexpected error: {err}");
+        let leftover: Vec<_> = std::fs::read_dir(scratch.path())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .collect();
+        assert!(leftover.is_empty(), "temp WAV leaked after ffmpeg failure: {leftover:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn format_ffmpeg_failure_distinguishes_temp_write_from_bad_recording() {
+        use std::os::unix::process::ExitStatusExt;
+        let status = std::process::ExitStatus::from_raw(256);
+        let input = Path::new("/rec/mic.mp4");
+        let output = Path::new("/tmp/missing/meetily-diarize.wav");
+
+        let write_err = format_ffmpeg_failure(
+            input,
+            output,
+            status,
+            "Error opening output file /tmp/missing/meetily-diarize.wav: No such file or directory",
+        );
+        assert!(write_err.starts_with("Cannot write temporary WAV file"), "{write_err}");
+
+        let read_err = format_ffmpeg_failure(
+            input,
+            output,
+            status,
+            "Invalid data found when processing input",
+        );
+        assert!(read_err.starts_with("Cannot read recording "), "{read_err}");
+        assert!(read_err.contains("Invalid data found"), "{read_err}");
     }
 }

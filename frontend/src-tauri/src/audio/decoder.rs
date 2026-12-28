@@ -288,11 +288,18 @@ fn convert_to_wav_with_ffmpeg(
     })?;
 
     // Imported media may live in a read-only directory; conversion needs no rename.
+    let temp_dir = crate::paths::temp_dir();
     let temp_file = tempfile::Builder::new()
         .prefix(".meetily_decode_")
         .suffix(".wav")
-        .tempfile()
-        .map_err(|e| anyhow!("Failed to create temporary WAV file: {}", e))?;
+        .tempfile_in(&temp_dir)
+        .map_err(|e| {
+            anyhow!(
+                "Cannot write temporary WAV file in {}: {}",
+                temp_dir.display(),
+                e
+            )
+        })?;
 
     let temp_path = temp_file.into_temp_path();
 
@@ -318,6 +325,7 @@ fn convert_to_wav_with_ffmpeg(
         .ok_or_else(|| anyhow!("Invalid temp path (non-UTF8)"))?;
 
     let mut command = Command::new(&ffmpeg_path);
+    crate::paths::configure_command_temp_dir(&mut command);
     command
         .args([
             "-i", input_str,
