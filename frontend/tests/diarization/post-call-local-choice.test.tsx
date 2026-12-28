@@ -143,7 +143,7 @@ beforeEach(() => {
   onRefetch.mockClear();
   onComplete.mockClear();
   parakeetModels = [{ name: 'parakeet-tdt-0.6b-v3-int8', size_mb: 670, status: 'Available' }];
-  whisperModels = [{ name: 'large-v3-turbo-q5_0', size_mb: 547, status: 'Available' }];
+  whisperModels = [{ name: 'large-v3-turbo', size_mb: 1549, status: 'Available' }];
   postCallConfig = { provider: 'remote', model: 'Systran/faster-whisper-large-v3' };
   remoteConfig = { baseUrl: 'http://192.0.2.10:8000', model: 'Systran/faster-whisper-large-v3', apiKey: null, prompt: null };
   remoteReachable = true;
@@ -187,12 +187,12 @@ test('defaults to local on first use, makes no network call, and sends local mod
   const startCall = calls.find(([name]) => name === 'start_retranscription_command');
   expect(startCall?.[1]).toMatchObject({
     meetingId: 'm-1',
-    provider: 'parakeet',
-    model: 'parakeet-tdt-0.6b-v3-int8',
+    provider: 'whisper',
+    model: 'large-v3-turbo',
   });
   expect(calls.some(([name]) => name === 'remote_asr_test_connection')).toBe(false);
   expect(localStore.get('af-post-call-transcription-source')).toBe('local');
-  expect(localStore.get('af-post-call-local-model')).toBe('parakeet:parakeet-tdt-0.6b-v3-int8');
+  expect(localStore.get('af-post-call-local-model')).toBe('whisper:large-v3-turbo');
 });
 
 test('remembers remote choice, sends remote provider when reachable, and detects unreachable remote', async () => {
@@ -212,7 +212,7 @@ test('remembers remote choice, sends remote provider when reachable, and detects
 
   await act(async () => findButton('Auto-detect & continue')!.props.onClick());
   const startCall = calls.find(([name]) => name === 'start_retranscription_command');
-  expect(startCall?.[1]).toMatchObject({ provider: 'parakeet', model: 'parakeet-tdt-0.6b-v3-int8' });
+  expect(startCall?.[1]).toMatchObject({ provider: 'whisper', model: 'large-v3-turbo' });
 });
 
 test('remote runtime failure keeps existing meeting intact and lets user switch to local', async () => {
@@ -233,7 +233,8 @@ test('remote runtime failure keeps existing meeting intact and lets user switch 
   const retranscriptionCalls = calls.filter(([name]) => name === 'start_retranscription_command');
   expect(retranscriptionCalls).toHaveLength(2);
   expect(retranscriptionCalls[0][1].provider).toBe('remote');
-  expect(retranscriptionCalls[1][1].provider).toBe('parakeet');
+  expect(retranscriptionCalls[1][1].provider).toBe('whisper');
+  expect(retranscriptionCalls[1][1].model).toBe('large-v3-turbo');
 });
 
 test('missing local model blocks start, offers inline download, and never falls back to remote', async () => {

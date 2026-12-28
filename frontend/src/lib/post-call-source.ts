@@ -94,6 +94,8 @@ function normalizeLocalProvider(provider?: string): LocalTranscriptionProvider |
   return null;
 }
 
+export const PREFERRED_LOCAL_WHISPER_MODEL = 'large-v3-turbo';
+
 export function pickDefaultLocalModel(
   models: LocalModelEntry[],
   savedKey: string | null,
@@ -105,6 +107,11 @@ export function pickDefaultLocalModel(
     const savedMatch = models.find((model) => localModelKey(model.provider, model.name) === savedKey);
     if (savedMatch) return savedMatch;
   }
+  // Prefer the full Whisper large-v3-turbo model over live/post-call defaults on first use.
+  const preferredTurbo = models.find(
+    (model) => model.provider === 'whisper' && model.name === PREFERRED_LOCAL_WHISPER_MODEL && model.available,
+  );
+  if (preferredTurbo) return preferredTurbo;
   const postCallProvider = normalizeLocalProvider(postCallConfig?.provider);
   if (postCallProvider) {
     const exact = models.find((model) => model.provider === postCallProvider && model.name === postCallConfig?.model);
@@ -115,8 +122,9 @@ export function pickDefaultLocalModel(
     const exact = models.find((model) => model.provider === liveProvider && model.name === liveConfig?.model);
     if (exact) return exact;
   }
-  return models.find((model) => model.available && model.provider === 'parakeet')
-    ?? models.find((model) => model.available && model.provider === 'whisper')
+  // Prefer any downloaded Whisper model over Parakeet because Parakeet does not support Indonesian.
+  return models.find((model) => model.available && model.provider === 'whisper')
+    ?? models.find((model) => model.available && model.provider === 'parakeet')
     ?? models[0];
 }
 

@@ -73,12 +73,53 @@ describe('local model selection and formatting', () => {
     expect(models[1]).toMatchObject({ provider: 'whisper', name: 'large-v3-turbo-q5_0', available: false, size_mb: 547.4 });
   });
 
-  test('prefers saved key, then configured local model, then downloaded Parakeet', () => {
+  test('prefers saved dialog choice, then downloaded large-v3-turbo, then configured local, then downloaded Whisper over Parakeet', () => {
+    const withTurbo = buildLocalModelList(parakeetModels, [
+      { name: 'large-v3-turbo-q5_0', size_mb: 547.4, status: 'Available' as const },
+      { name: 'large-v3-turbo', size_mb: 1549, status: 'Available' as const },
+      { name: 'base', size_mb: 142, status: 'Available' as const },
+    ]);
+    // Saved dialog choice wins even when large-v3-turbo is downloaded.
+    expect(pickDefaultLocalModel(withTurbo, 'parakeet:parakeet-tdt-0.6b-v3-int8')?.name).toBe('parakeet-tdt-0.6b-v3-int8');
+    expect(pickDefaultLocalModel(withTurbo, 'whisper:large-v3-turbo-q5_0')?.name).toBe('large-v3-turbo-q5_0');
+    // Downloaded large-v3-turbo wins over live and post-call model settings.
+    expect(
+      pickDefaultLocalModel(
+        withTurbo,
+        null,
+        { provider: 'parakeet', model: 'parakeet-tdt-0.6b-v3-int8' },
+        { provider: 'localWhisper', model: 'base' },
+      )?.name,
+    ).toBe('large-v3-turbo');
+
+    // Missing large-v3-turbo falls back to configured order, then downloaded Whisper over Parakeet.
+    const withoutTurboDownloaded = buildLocalModelList(parakeetModels, [
+      { name: 'large-v3-turbo', size_mb: 1549, status: 'Missing' as const },
+      { name: 'large-v3-turbo-q5_0', size_mb: 547.4, status: 'Available' as const },
+      { name: 'base', size_mb: 142, status: 'Available' as const },
+    ]);
+    expect(pickDefaultLocalModel(withoutTurboDownloaded, null, { provider: 'localWhisper', model: 'base' })?.name).toBe('base');
+    expect(
+      pickDefaultLocalModel(
+        withoutTurboDownloaded,
+        null,
+        { provider: 'remote', model: 'Systran/faster-whisper-large-v3' },
+      )?.name,
+    ).toBe('large-v3-turbo-q5_0');
+
+    // With any downloaded Whisper model and remote post-call config, Whisper wins over Parakeet.
     const models = buildLocalModelList(parakeetModels, whisperModels);
     expect(pickDefaultLocalModel(models, 'whisper:large-v3-turbo-q5_0')?.name).toBe('large-v3-turbo-q5_0');
-    expect(pickDefaultLocalModel(models, null, { provider: 'localWhisper', model: 'base' })?.name).toBe('base');
     expect(pickDefaultLocalModel(models, null, { provider: 'remote', model: 'Systran/faster-whisper-large-v3' })?.name)
-      .toBe('parakeet-tdt-0.6b-v3-int8');
+      .toBe('base');
+
+    // Without any downloaded Whisper model, Parakeet is still picked.
+    const parakeetOnlyAvailable = buildLocalModelList(parakeetModels, [
+      { name: 'large-v3-turbo', size_mb: 1549, status: 'Missing' as const },
+    ]);
+    expect(
+      pickDefaultLocalModel(parakeetOnlyAvailable, null, { provider: 'remote', model: 'Systran/faster-whisper-large-v3' })?.name,
+    ).toBe('parakeet-tdt-0.6b-v3-int8');
   });
 
   test('falls back to first listed missing model when nothing is downloaded', () => {
