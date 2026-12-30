@@ -146,6 +146,23 @@ VAD boundaries, ASR time, and queue load also contribute. Timeline lookup waits
 at most 1.5 s; history is limited to ten minutes. Missing/failed results retain
 source labels rather than guessing a speaker or switching engines.
 
+### Live side panel: Ask AI model and periodic recaps
+
+`components/recording/LivePanel.tsx` hosts Speakers | Notes | Ask AI | Recap.
+The Ask AI tab reuses `meeting/AskModelSwitcher`, which writes the global Ask AI
+model setting (`api_save_assistant_model_config`); `ask_live_assistant` and
+`live_recap` resolve it per call, so a mid-call switch applies to the next
+question and recap and persists after the call.
+
+`useLiveRecaps` (`components/recording/LiveRecap.tsx`) is owned by LivePanel so
+it runs on every tab. Windows follow the active recording clock (pauses
+excluded) and close 20 s after their end so late ASR lines land; lines are
+selected by `audio_start_time`. Calls run one at a time; each sends only its
+window plus the last successful earlier recap (`live_recap` in
+`live_assistant.rs`). Empty windows make no call; failures show Retry. Recaps
+and prefs live in localStorage (`lib/live-recap.ts`), cleared by
+`begin/endLiveSession`, and are not saved with the meeting. No tests yet.
+
 ## 3. Post-call processing and model selection
 
 Summary-generated title ownership, placeholder rejection and completion refresh
@@ -168,6 +185,31 @@ state for dialogs, including native activation events and stale-response guards.
 
 Live ASR and post-call ASR defaults are independent. Optional Whisper activation
 saves the **post-call** default; it must not replace the live Parakeet selection.
+
+Post-call provider `remote` sends retranscription to an OpenAI-compatible server
+(speaches/faster-whisper) instead of a local engine. `audio/remote_asr.rs` owns the
+request: each packed call from `plan_packs`/`pack_audio` becomes one 16 kHz mono
+16-bit WAV POSTed to `{base}/v1/audio/transcriptions` (`auto-translate` uses
+`/translations`) with `model`, `language` when set, `temperature=0`,
+`response_format=verbose_json`, and `prompt` = effective meeting/global vocabulary
+followed by the saved settings prompt, cut front-first by `fit_prompt` to
+`MAX_PROMPT_UNITS` (500; non-ASCII chars count 4) at a whole term, because
+Whisper reads ≤224 prompt tokens and faster-whisper keeps only the *tail* of a
+longer prompt. Segments map to the same timed pieces as
+`WhisperEngine::transcribe_timed`. No `beam_size` is sent: speaches
+(v0.7–master) does not read it; its faster-whisper calls use the library
+default beam 5 and no env/config overrides it. Base URL, model id, optional key
+and vocabulary prompt live in `transcript_settings.remoteAsr*`
+(`SettingsRepository::*_remote_asr_config`);
+saving moves `postCallModel` when remote is selected. No engine lease, load or
+unload happens for remote, and unreachable/non-2xx responses fail the job with
+the server's message: there is no local fallback. Settings' Test connection calls
+`GET {base}/v1/models`. Imports (`useTranscriptionModels` without `includeRemote`)
+and live ASR do not use it. Coverage: `remote_asr` unit tests (URL, WAV header,
+`verbose_json` mapping, prompt budget/order) and loopback-server tests for the multipart fields,
+translate endpoint, non-2xx and unreachable errors. The ignored
+`real_server_transcribes_wav` test hits a real server (`REMOTE_ASR_URL`,
+`REMOTE_ASR_WAV`, 16 kHz WAV).
 
 ## 4. Optional download ownership and UI synchronization
 
@@ -251,6 +293,10 @@ changing the signed executable payloads.
 
 ## 6. Tests, qualification, and historical notes
 
+Local Apple Silicon builds use `frontend/scripts/build-macos-apple-silicon.sh`.
+It pins CMake to Homebrew `openssl@3` because llama.cpp's vendored cpp-httplib
+fails to compile against OpenSSL 4 headers; a stale llama-cpp-sys-2 CMake cache
+must be deleted after the OpenSSL root changes.
 macOS publication supports an explicitly labeled CI-qualified preview via
 `publish-macos.yml` (`preview=true`). It records no physical-test attestation,
 publishes a separate non-Latest prerelease, and retains artifact/hash/source

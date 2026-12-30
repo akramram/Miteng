@@ -278,7 +278,7 @@ fn working_dir() -> PathBuf {
     let dir = crate::paths::install_data_root().join("claude-cli");
     if let Err(e) = std::fs::create_dir_all(&dir) {
         warn!("Failed to create Claude CLI working directory: {}", e);
-        return std::env::temp_dir();
+        return crate::paths::temp_dir();
     }
     dir
 }

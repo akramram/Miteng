@@ -17,6 +17,19 @@ command -v pnpm >/dev/null || { echo "pnpm is required."; exit 1; }
 
 rustup target add "$TARGET"
 
+# llama.cpp's vendored cpp-httplib does not compile against OpenSSL 4 headers
+# (X509_get_subject_name now returns const). Homebrew links OpenSSL 4 into
+# /opt/homebrew, so point CMake at openssl@3 unless the caller chose a root.
+# CMake caches the OpenSSL location; after changing it, delete
+# target/$TARGET/release/build/llama-cpp-sys-2-*/out to reconfigure.
+if [[ -z "${OPENSSL_ROOT_DIR:-}" ]] && command -v brew >/dev/null; then
+    OPENSSL3_PREFIX="$(brew --prefix openssl@3 2>/dev/null || true)"
+    if [[ -n "$OPENSSL3_PREFIX" && -d "$OPENSSL3_PREFIX/include" ]]; then
+        export OPENSSL_ROOT_DIR="$OPENSSL3_PREFIX"
+        echo "Using OpenSSL 3 from $OPENSSL_ROOT_DIR for llama.cpp."
+    fi
+fi
+
 echo "Building the Apple Silicon llama-helper sidecar..."
 (
     cd "$REPO_DIR"

@@ -6,7 +6,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { NotebookPen, Sparkles, UserCheck, Users } from 'lucide-react';
+import { ListChecks, NotebookPen, Sparkles, UserCheck, Users } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Hint } from '@/components/ui/tooltip';
@@ -17,8 +17,11 @@ import { displaySpeaker, isUserSpeaker, speakerDot, speakerKey } from '@/utils/s
 import { buildLiveContext, lineAt, type LiveLine } from '@/lib/live-context';
 import { readLiveNotes, writeLiveNotes } from '@/lib/live-session';
 import type { DetectedSpeaker } from '@/types';
+import { AskModelSwitcher } from '@/components/meeting/AskModelSwitcher';
+import { RecapTab, useLiveRecaps } from '@/components/recording/LiveRecap';
+import { configService, type ModelConfig } from '@/services/configService';
 
-export type LivePanelTab = 'speakers' | 'notes' | 'ask';
+export type LivePanelTab = 'speakers' | 'notes' | 'ask' | 'recap';
 
 const NOTES_SAVE_DELAY = 400;
 
@@ -165,12 +168,27 @@ export function LivePanel({
   const userName = useUserName();
   const linesRef = useRef(lines);
   linesRef.current = lines;
+  const label = useCallback(
+    (speaker: string) => (isUserSpeaker(speaker) ? `${userName || 'The user'} (the user)` : speaker),
+    [userName],
+  );
+  // Owned here, not in the Recap tab, so recaps keep running on other tabs.
+  const recaps = useLiveRecaps(sessionKey, linesRef, label);
+  const [summaryConfig, setSummaryConfig] = useState<ModelConfig | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    configService
+      .getModelConfig()
+      .then((config) => !cancelled && setSummaryConfig(config))
+      .catch((error) => console.error('Failed to load the summary model:', error));
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const ask = useCallback(
     async (question: string, history: Array<{ question: string; answer: string }>) => {
-      const context = buildLiveContext(linesRef.current, question, 12_000, (speaker) =>
-        isUserSpeaker(speaker) ? `${userName || 'The user'} (the user)` : speaker,
-      );
+      const context = buildLiveContext(linesRef.current, question, 12_000, label);
       const notes = readLiveNotes()?.markdown.trim();
       const guidance = [
         'When you rely on something said in the call, cite its timestamp in square brackets, like [12:34].',
@@ -187,13 +205,13 @@ export function LivePanel({
       if (!context.trim()) throw new Error('Nothing has been said yet. Ask again once the transcript has some lines.');
       return invoke<string>('ask_live_assistant', { question, transcriptContext: context, persona: guidance });
     },
-    [userName],
+    [label],
   );
 
   return (
     <Tabs value={tab} onValueChange={(value) => onTabChange(value as LivePanelTab)} className="flex h-full min-h-0 flex-col">
       <div className="shrink-0 border-b border-af-border px-3 py-2.5">
-        <TabsList className="grid w-full grid-cols-3">
+        <TabsList className="grid w-full grid-cols-4">
           <TabsTrigger value="speakers">
             <Users />
             Speakers
@@ -207,6 +225,10 @@ export function LivePanel({
             <Sparkles />
             Ask AI
           </TabsTrigger>
+          <TabsTrigger value="recap">
+            <ListChecks />
+            Recap
+          </TabsTrigger>
         </TabsList>
       </div>
       {/* Notes stay mounted so switching tabs never drops a keystroke. */}
@@ -216,21 +238,29 @@ export function LivePanel({
       <TabsContent value="notes" forceMount className="mt-0 min-h-0 flex-1 data-[state=inactive]:hidden">
         <NotesTab key={sessionKey} />
       </TabsContent>
-      <TabsContent value="ask" className="mt-0 min-h-0 flex-1 data-[state=inactive]:hidden">
-        <ChatThread
-          historyKey={`live:${sessionKey}`}
-          ask={ask}
-          compact
-          emptyTitle="Ask about this call"
-          emptyHint="Answers come from what has been said so far and your notes."
-          suggestions={['What did I miss in the last 5 minutes?', 'What has been decided?', 'Which action items came up?', 'What questions are still open?']}
-          placeholder="Ask about the call…"
-          footnote="Uses your summary model. Cloud providers receive the parts of the transcript needed to answer."
-          onSeek={(seconds) => {
-            const target = lineAt(linesRef.current, seconds);
-            if (target) onJumpTo(target.id);
-          }}
-        />
+      <TabsContent value="ask" className="mt-0 flex min-h-0 flex-1 flex-col data-[state=inactive]:hidden">
+        <div className="flex shrink-0 justify-end border-b border-af-border px-2 py-1">
+          <AskModelSwitcher summaryConfig={summaryConfig} />
+        </div>
+        <div className="min-h-0 flex-1">
+          <ChatThread
+            historyKey={`live:${sessionKey}`}
+            ask={ask}
+            compact
+            emptyTitle="Ask about this call"
+            emptyHint="Answers come from what has been said so far and your notes."
+            suggestions={['What did I miss in the last 5 minutes?', 'What has been decided?', 'Which action items came up?', 'What questions are still open?']}
+            placeholder="Ask about the call…"
+            footnote="Uses the Ask AI model above. Cloud providers receive the parts of the transcript needed to answer."
+            onSeek={(seconds) => {
+              const target = lineAt(linesRef.current, seconds);
+              if (target) onJumpTo(target.id);
+            }}
+          />
+        </div>
+      </TabsContent>
+      <TabsContent value="recap" className="mt-0 min-h-0 flex-1 data-[state=inactive]:hidden">
+        <RecapTab state={recaps} />
       </TabsContent>
     </Tabs>
   );

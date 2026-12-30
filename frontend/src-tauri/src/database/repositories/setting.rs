@@ -31,6 +31,20 @@ pub struct AssistantModelConfig {
     pub custom_provider_id: Option<String>,
 }
 
+/// OpenAI-compatible remote server used by post-call retranscription
+/// (provider "remote"). Unset columns read as the built-in defaults.
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteAsrConfig {
+    pub base_url: String,
+    pub model: String,
+    pub api_key: Option<String>,
+    /// Names/jargon sent as Whisper `prompt`, already cut to
+    /// `remote_asr::MAX_PROMPT_CHARS` on save.
+    #[serde(default)]
+    pub prompt: Option<String>,
+}
+
 pub struct SettingsRepository;
 
 // Transcript providers: localWhisper, deepgram, elevenLabs, groq, openai
@@ -275,6 +289,55 @@ impl SettingsRepository {
         .execute(pool)
         .await?;
 
+        Ok(())
+    }
+
+    pub async fn get_remote_asr_config(
+        pool: &SqlitePool,
+    ) -> std::result::Result<RemoteAsrConfig, sqlx::Error> {
+        let row: Option<(Option<String>, Option<String>, Option<String>, Option<String>)> = sqlx::query_as(
+            "SELECT remoteAsrBaseUrl, remoteAsrModel, remoteAsrApiKey, remoteAsrPrompt FROM transcript_settings WHERE id = '1'",
+        )
+        .fetch_optional(pool)
+        .await?;
+        let (base_url, model, api_key, prompt) = row.unwrap_or_default();
+        let non_empty = |value: Option<String>| value.filter(|v| !v.trim().is_empty());
+        Ok(RemoteAsrConfig {
+            base_url: non_empty(base_url)
+                .unwrap_or_else(|| crate::audio::remote_asr::DEFAULT_BASE_URL.to_string()),
+            model: non_empty(model)
+                .unwrap_or_else(|| crate::audio::remote_asr::DEFAULT_MODEL.to_string()),
+            api_key: non_empty(api_key),
+            prompt: non_empty(prompt),
+        })
+    }
+
+    /// Stores the remote server; when it is the selected post-call provider,
+    /// its post-call model follows the saved model id.
+    pub async fn save_remote_asr_config(
+        pool: &SqlitePool,
+        config: &RemoteAsrConfig,
+    ) -> std::result::Result<(), sqlx::Error> {
+        sqlx::query(
+            r#"
+            INSERT INTO transcript_settings (id, provider, model, remoteAsrBaseUrl, remoteAsrModel, remoteAsrApiKey, remoteAsrPrompt)
+            VALUES ('1', 'parakeet', $1, $2, $3, $4, $5)
+            ON CONFLICT(id) DO UPDATE SET
+                remoteAsrBaseUrl = excluded.remoteAsrBaseUrl,
+                remoteAsrModel = excluded.remoteAsrModel,
+                remoteAsrApiKey = excluded.remoteAsrApiKey,
+                remoteAsrPrompt = excluded.remoteAsrPrompt,
+                postCallModel = CASE WHEN postCallProvider = 'remote'
+                    THEN excluded.remoteAsrModel ELSE postCallModel END
+            "#,
+        )
+        .bind(crate::config::DEFAULT_PARAKEET_MODEL)
+        .bind(&config.base_url)
+        .bind(&config.model)
+        .bind(config.api_key.as_deref().filter(|key| !key.trim().is_empty()))
+        .bind(config.prompt.as_deref().filter(|prompt| !prompt.trim().is_empty()))
+        .execute(pool)
+        .await?;
         Ok(())
     }
 

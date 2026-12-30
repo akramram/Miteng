@@ -34,7 +34,7 @@ export function PostCallHandoffCard({
     return (
       <Dialog open onOpenChange={(open) => { if (!open) onDismiss?.(); }}>
         <DialogContent
-          className="max-w-sm gap-4 p-5"
+          className="max-h-[85vh] max-w-md gap-4 overflow-y-auto overflow-x-hidden p-5 [&>*]:min-w-0"
           showCloseButton={!!onDismiss}
           onEscapeKeyDown={(event) => { if (!onDismiss) event.preventDefault(); }}
           onPointerDownOutside={(event) => event.preventDefault()}

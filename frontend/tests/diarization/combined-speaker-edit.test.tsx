@@ -34,3 +34,30 @@ test('per-line edit sends the selected component and transcript identity', async
   await chooseHost();
   expect(calls).toEqual([['reassign_transcript_speaker', {meetingId:'meeting', transcriptId:'turn', from:'Speaker 3', to:'Host'}]]);
 });
+test('from-here-onward edit sends onward command for saved meeting', async () => {
+  await render();
+  await act(async () => root.root.findAllByType('button').find(button => button.children.includes('From here onward'))!.props.onClick());
+  await chooseHost();
+  expect(calls).toEqual([['reassign_transcript_speaker_onward', {meetingId:'meeting', transcriptId:'turn', from:'Speaker 3', to:'Host'}]]);
+});
+test('live from-here-onward edit calls onRenameLive with onward scope and lists in-call speakers', async () => {
+  const liveCalls: Array<[string, string, string]> = [];
+  const mergeCalls: Array<[string, string]> = [];
+  await act(async () => {
+    root = create(
+      <SpeakerIdentityDialog
+        open
+        onOpenChange={() => {}}
+        speaker="Mas Dena (Telkom)"
+        transcriptId="seg-10"
+        speakers={['Mas Rona (Telkom)', 'Mas Dena (Telkom)', 'You']}
+        onRenameLive={(from, to, scope) => { liveCalls.push([from, to, scope]); }}
+        onMerge={(src, tgt) => { mergeCalls.push([src, tgt]); }}
+      />
+    );
+  });
+  await act(async () => root.root.findAllByType('button').find(button => button.children.includes('From here onward'))!.props.onClick());
+  await act(async () => root.root.findAllByType('button').find(button => button.props['data-choice'] === 'call Mas Rona (Telkom)')!.props.onClick());
+  expect(liveCalls).toEqual([['Mas Dena (Telkom)', 'Mas Rona (Telkom)', 'onward']]);
+  expect(mergeCalls).toEqual([]);
+});
